@@ -54,6 +54,8 @@ function Harness({
       canTrackTime={canEdit}
       comments={state.comments.filter((comment) => comment.workItemId === item.id)}
       currentUserId={state.currentUserId}
+      hierarchyAncestors={[]}
+      hierarchyChildren={[]}
       mode={mode}
       panelAvailable
       panelWidth={520}
@@ -75,6 +77,7 @@ function Harness({
         onModeChange(nextMode);
         setMode(nextMode);
       }}
+      onOpenRelatedItem={vi.fn()}
       onPanelWidthChange={vi.fn()}
       onSave={onSave}
       onStartTimer={onStartTimer}

@@ -33,7 +33,9 @@ export interface QuickCreateInput {
 
 interface QuickCreateDialogProps {
   defaultBucket?: PlanningBucket;
+  defaultParentId?: EntityId;
   defaultProjectId: EntityId;
+  defaultTypeId?: EntityId;
   onCreate: (input: QuickCreateInput) => void;
   onDismiss: () => void;
   projects: Project[];
@@ -45,7 +47,9 @@ interface QuickCreateDialogProps {
 
 export function QuickCreateDialog({
   defaultBucket = "ACTIVE",
+  defaultParentId,
   defaultProjectId,
+  defaultTypeId,
   onCreate,
   onDismiss,
   projects,
@@ -54,19 +58,36 @@ export function QuickCreateDialog({
   users,
   workItems,
 }: QuickCreateDialogProps) {
-  const defaultType = types.find((type) => type.key === "TASK") ?? types[0];
+  const defaultParent = defaultParentId
+    ? workItems.find((item) => item.id === defaultParentId)
+    : undefined;
+  const defaultType =
+    types.find((type) => type.id === defaultTypeId) ??
+    (defaultParent
+      ? types.find((type) =>
+          type.allowedParentTypeIds.includes(defaultParent.typeId),
+        )
+      : undefined) ??
+    types.find((type) => type.key === "TASK") ??
+    types[0];
   const [title, setTitle] = useState("");
-  const [projectId, setProjectId] = useState(defaultProjectId);
+  const [projectId, setProjectId] = useState(
+    defaultParent?.projectId ?? defaultProjectId,
+  );
   const [typeId, setTypeId] = useState(defaultType?.id ?? "");
-  const [parentId, setParentId] = useState("");
+  const [parentId, setParentId] = useState(defaultParentId ?? "");
   const [directStageId, setDirectStageId] = useState("");
   const [assigneeId, setAssigneeId] = useState("");
   const [priority, setPriority] = useState<WorkItemPriority>("MEDIUM");
   const [planningBucket, setPlanningBucket] = useState<PlanningBucket>(defaultBucket);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(Boolean(defaultParentId));
   const [error, setError] = useState<string>();
 
   const selectedType = types.find((type) => type.id === typeId);
+  const selectedParent = workItems.find((item) => item.id === parentId);
+  const selectedParentProject = selectedParent
+    ? projects.find((project) => project.id === selectedParent.projectId)
+    : undefined;
   const projectStages = stages
     .filter((stage) => stage.projectId === projectId)
     .toSorted((left, right) => left.sequence - right.sequence);
@@ -118,8 +139,12 @@ export function QuickCreateDialog({
     <Modal
       open
       size="md"
-      title="Создать рабочий элемент"
-      description="Название и проект — достаточно, чтобы начать."
+      title={selectedType?.key === "SUBTASK" ? "Создать подзадачу" : "Создать задачу"}
+      description={
+        selectedParent
+          ? `Новый элемент будет создан внутри ${selectedParentProject?.key ?? "проекта"}-${selectedParent.sequence}.`
+          : "Название и проект — достаточно, чтобы начать."
+      }
       onDismiss={onDismiss}
       footer={
         <>

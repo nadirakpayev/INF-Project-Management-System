@@ -12,6 +12,21 @@ import type {
   WorkflowStatus,
 } from "./types";
 
+export interface WorkItemHierarchyOptions {
+  /**
+   * Existing hierarchy selectors historically returned archived work items.
+   * Keep that behavior by default and let UI callers explicitly hide them.
+   */
+  includeArchived?: boolean;
+}
+
+export interface WorkItemHierarchyProgress {
+  totalCount: number;
+  completedCount: number;
+  remainingCount: number;
+  percent: number;
+}
+
 function activityEntityId(
   record: Record<string, unknown> | undefined,
   key: string,
@@ -173,11 +188,163 @@ export function getEffectiveStageId(
   return current.directStageId;
 }
 
+function shouldIncludeHierarchyItem(
+  item: WorkItem,
+  options: WorkItemHierarchyOptions,
+): boolean {
+  return (options.includeArchived ?? true) || item.archivedAt === undefined;
+}
+
+function parentCycleError(workItemId: EntityId): DomainError {
+  return new DomainError(
+    "PARENT_CYCLE",
+    "Обнаружен цикл в иерархии рабочих элементов.",
+    { workItemId },
+  );
+}
+
+/** Returns the direct parent, if one exists. */
+export function getWorkItemParent(
+  state: DomainState,
+  workItemOrId: WorkItem | EntityId,
+): WorkItem | undefined {
+  const workItem =
+    typeof workItemOrId === "string"
+      ? getWorkItemOrThrow(state, workItemOrId)
+      : workItemOrId;
+  if (!workItem.parentId) return undefined;
+  if (workItem.parentId === workItem.id) throw parentCycleError(workItem.id);
+  return getWorkItemOrThrow(state, workItem.parentId);
+}
+
+/**
+ * Returns ancestors in breadcrumb order: root first, direct parent last.
+ * Traversal is cycle-safe even when the state was restored from corrupted data.
+ */
+export function getWorkItemAncestors(
+  state: DomainState,
+  workItemOrId: WorkItem | EntityId,
+  options: WorkItemHierarchyOptions = {},
+): WorkItem[] {
+  const workItem =
+    typeof workItemOrId === "string"
+      ? getWorkItemOrThrow(state, workItemOrId)
+      : workItemOrId;
+  const visited = new Set<EntityId>([workItem.id]);
+  const ancestors: WorkItem[] = [];
+  let current = workItem;
+
+  while (current.parentId) {
+    if (visited.has(current.parentId)) throw parentCycleError(workItem.id);
+    visited.add(current.parentId);
+    const parent = getWorkItemOrThrow(state, current.parentId);
+    if (shouldIncludeHierarchyItem(parent, options)) ancestors.push(parent);
+    current = parent;
+  }
+
+  return ancestors.reverse();
+}
+
+/** Returns the complete breadcrumb path, including the selected work item. */
+export function getWorkItemPath(
+  state: DomainState,
+  workItemOrId: WorkItem | EntityId,
+  options: WorkItemHierarchyOptions = {},
+): WorkItem[] {
+  const workItem =
+    typeof workItemOrId === "string"
+      ? getWorkItemOrThrow(state, workItemOrId)
+      : workItemOrId;
+  return [
+    ...getWorkItemAncestors(state, workItem, options),
+    // The selected item always remains the final breadcrumb, even when an
+    // archived-ancestor filter is active.
+    workItem,
+  ];
+}
+
 export function getWorkItemChildren(
   state: DomainState,
   workItemId: EntityId,
+  options: WorkItemHierarchyOptions = {},
 ): WorkItem[] {
-  return state.workItems.filter((item) => item.parentId === workItemId);
+  getWorkItemOrThrow(state, workItemId);
+  return state.workItems.filter(
+    (item) =>
+      item.parentId === workItemId && shouldIncludeHierarchyItem(item, options),
+  );
+}
+
+/**
+ * Returns all descendants in stable pre-order. Direct children retain the order
+ * from state.workItems and each child's subtree follows immediately after it.
+ */
+export function getWorkItemDescendants(
+  state: DomainState,
+  workItemId: EntityId,
+  options: WorkItemHierarchyOptions = {},
+): WorkItem[] {
+  getWorkItemOrThrow(state, workItemId);
+  const childrenByParent = new Map<EntityId, WorkItem[]>();
+  for (const item of state.workItems) {
+    if (!item.parentId) continue;
+    const siblings = childrenByParent.get(item.parentId) ?? [];
+    siblings.push(item);
+    childrenByParent.set(item.parentId, siblings);
+  }
+
+  const visited = new Set<EntityId>([workItemId]);
+  const descendants: WorkItem[] = [];
+
+  const visit = (parentId: EntityId): void => {
+    for (const child of childrenByParent.get(parentId) ?? []) {
+      if (visited.has(child.id)) throw parentCycleError(workItemId);
+      visited.add(child.id);
+      if (shouldIncludeHierarchyItem(child, options)) descendants.push(child);
+      // Archived nodes are still traversed so filtering cannot hide a cycle.
+      visit(child.id);
+    }
+  };
+
+  visit(workItemId);
+  return descendants;
+}
+
+/** Strict relationship check: an item is not considered its own descendant. */
+export function isWorkItemDescendantOf(
+  state: DomainState,
+  workItemId: EntityId,
+  ancestorId: EntityId,
+): boolean {
+  getWorkItemOrThrow(state, workItemId);
+  if (workItemId === ancestorId) {
+    getWorkItemOrThrow(state, ancestorId);
+    return false;
+  }
+  return getWorkItemDescendants(state, ancestorId).some(
+    (item) => item.id === workItemId,
+  );
+}
+
+/** Progress of all descendants; archived descendants are ignored by default. */
+export function getWorkItemHierarchyProgress(
+  state: DomainState,
+  workItemId: EntityId,
+  options: WorkItemHierarchyOptions = {},
+): WorkItemHierarchyProgress {
+  const descendants = getWorkItemDescendants(state, workItemId, {
+    includeArchived: options.includeArchived ?? false,
+  });
+  const completedCount = descendants.filter((item) =>
+    isWorkItemDone(state, item),
+  ).length;
+  const totalCount = descendants.length;
+  return {
+    totalCount,
+    completedCount,
+    remainingCount: totalCount - completedCount,
+    percent: totalCount === 0 ? 0 : Math.round((completedCount / totalCount) * 100),
+  };
 }
 
 export function getProjectWorkItems(

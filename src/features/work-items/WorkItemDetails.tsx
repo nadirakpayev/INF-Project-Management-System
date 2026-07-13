@@ -54,6 +54,10 @@ import type {
 } from "../../domain/types";
 import { TimeTrackingSection } from "../time/TimeTrackingSection";
 import { formatDuration, parseDuration } from "../time/time-format";
+import {
+  WorkItemHierarchySection,
+  type WorkItemHierarchyItem,
+} from "./WorkItemHierarchySection";
 import type { WorkItemView } from "./view-model";
 import { WorkItemField } from "./WorkItemField";
 import { formatFullDate, PRIORITY_COPY } from "./work-item-copy";
@@ -86,7 +90,10 @@ interface WorkItemDetailsProps {
   canTrackTime: boolean;
   comments: Comment[];
   currentUserId: EntityId;
+  hierarchyAncestors: WorkItemView[];
+  hierarchyChildren: WorkItemView[];
   mode: TaskViewMode;
+  onAddChild?: () => void;
   panelAvailable: boolean;
   panelWidth: number;
   onAddComment: (body: string) => boolean | void;
@@ -97,6 +104,7 @@ interface WorkItemDetailsProps {
   onDiscardTimer: () => boolean;
   onLogWork: (input: LogWorkInput) => boolean;
   onModeChange: (mode: TaskViewMode) => void;
+  onOpenRelatedItem: (itemId: EntityId) => boolean | void;
   onPanelWidthChange: (width: number) => void;
   onSave: (updates: WorkItemUpdateInput) => boolean;
   onStartTimer: () => boolean;
@@ -221,6 +229,17 @@ function formatMetaDate(value: string): string {
   return META_DATE_FORMATTER.format(new Date(value));
 }
 
+function toHierarchyItem(view: WorkItemView): WorkItemHierarchyItem {
+  return {
+    childCount: view.childCount,
+    id: view.item.id,
+    key: view.key,
+    status: view.status,
+    title: view.item.title,
+    type: view.type,
+  };
+}
+
 export function WorkItemDetails({
   activeTimer,
   activeTimerTaskLabel,
@@ -232,7 +251,10 @@ export function WorkItemDetails({
   canTrackTime,
   comments,
   currentUserId,
+  hierarchyAncestors,
+  hierarchyChildren,
   mode,
+  onAddChild,
   panelAvailable,
   panelWidth,
   onAddComment,
@@ -243,6 +265,7 @@ export function WorkItemDetails({
   onDiscardTimer,
   onLogWork,
   onModeChange,
+  onOpenRelatedItem,
   onPanelWidthChange,
   onSave,
   onStartTimer,
@@ -684,6 +707,20 @@ export function WorkItemDetails({
             <p>{draft.description || "Описание пока не добавлено."}</p>
           )}
         </section>
+
+        <WorkItemHierarchySection
+          addActionLabel={
+            view.type.key === "EPIC"
+              ? "Добавить дочернюю задачу"
+              : "Добавить подзадачу"
+          }
+          ancestors={hierarchyAncestors.map(toHierarchyItem)}
+          childItems={hierarchyChildren.map(toHierarchyItem)}
+          childrenLabel={view.type.key === "EPIC" ? "Дочерние задачи" : "Подзадачи"}
+          hideChildren={view.type.key === "SUBTASK"}
+          onAddChild={!isDirty ? onAddChild : undefined}
+          onOpenItem={onOpenRelatedItem}
+        />
 
         <aside className="task-properties" aria-label="Свойства задачи">
           <h3>Свойства</h3>

@@ -4,6 +4,8 @@ import Info from "lucide-react/dist/esm/icons/info.mjs";
 import Search from "lucide-react/dist/esm/icons/search.mjs";
 import X from "lucide-react/dist/esm/icons/x.mjs";
 import {
+  lazy,
+  Suspense,
   useDeferredValue,
   useEffect,
   useRef,
@@ -25,6 +27,9 @@ import {
   getActivityWorkItemId,
   getProjectProgress,
   getStageProgress,
+  getWorkItemAncestors,
+  getWorkItemChildren,
+  getWorkItemDescendants,
   getWorkItemKey,
   isOverdue,
 } from "../domain/selectors";
@@ -76,10 +81,7 @@ import {
   QuickCreateDialog,
   type QuickCreateInput,
 } from "../features/work-items/QuickCreateDialog";
-import {
-  WorkItemDetails,
-  type WorkItemUpdateInput,
-} from "../features/work-items/WorkItemDetails";
+import type { WorkItemUpdateInput } from "../features/work-items/WorkItemDetails";
 import { WorkItemList } from "../features/work-items/WorkItemList";
 import {
   buildWorkItemView,
@@ -95,6 +97,11 @@ import {
 } from "./preferences";
 import "./app.css";
 
+const WorkItemDetails = lazy(async () => {
+  const module = await import("../features/work-items/WorkItemDetails");
+  return { default: module.WorkItemDetails };
+});
+
 type ProjectDialogState =
   | { mode: "CREATE" }
   | { mode: "EDIT"; projectId: EntityId };
@@ -105,6 +112,8 @@ type StageDialogState =
 
 interface CreateDialogState {
   destination?: BoardMoveDestination;
+  parentId?: EntityId;
+  typeId?: EntityId;
 }
 
 const initialPreferences = loadAppPreferences();
@@ -377,6 +386,32 @@ export function App() {
       )
     : undefined;
   const selectedView = selectedItem ? buildWorkItemView(state, selectedItem) : undefined;
+  const selectedHierarchyAncestors = selectedItem
+    ? getWorkItemAncestors(state, selectedItem, { includeArchived: false }).map((item) =>
+        buildWorkItemView(state, item),
+      )
+    : [];
+  const selectedHierarchyChildren = selectedItem
+    ? getWorkItemChildren(state, selectedItem.id, { includeArchived: false }).map((item) =>
+        buildWorkItemView(state, item),
+      )
+    : [];
+  const selectedDescendantIds = new Set(
+    selectedItem
+      ? getWorkItemDescendants(state, selectedItem.id).map((item) => item.id)
+      : [],
+  );
+  const selectedChildTypes = selectedView
+    ? state.workItemTypes.filter(
+        (type) =>
+          type.hierarchyLevel > selectedView.type.hierarchyLevel &&
+          type.allowedParentTypeIds.includes(selectedView.type.id),
+      )
+    : [];
+  const defaultSelectedChildType =
+    selectedChildTypes.find((type) => type.key === "TASK") ??
+    selectedChildTypes.find((type) => type.key === "SUBTASK") ??
+    selectedChildTypes[0];
   const activeTimer = state.activeTimers.find(
     (timer) => timer.userId === currentUser.id,
   );
@@ -671,12 +706,14 @@ export function App() {
 
   function handleCreateWorkItem(input: QuickCreateInput) {
     const destination = createDialog?.destination;
+    const createdWorkItemId = `work-item-${globalThis.crypto?.randomUUID?.() ?? Date.now()}`;
     const success = execute(
       {
         type: "CREATE_WORK_ITEM",
         actorId: currentUser.id,
         input: {
           ...input,
+          id: createdWorkItemId,
           planningBucket: destination?.planningBucket ?? input.planningBucket,
           statusId: destination?.statusId,
         },
@@ -687,7 +724,15 @@ export function App() {
       setCreateDialog(undefined);
       setSelectedProjectId(input.projectId);
       setSection("PROJECT");
+      if (createDialog?.parentId) {
+        setSelectedTaskDirty(false);
+        setSelectedWorkItemId(createdWorkItemId);
+      }
     }
+  }
+
+  function openChildCreate(parentId: EntityId, typeId: EntityId) {
+    setCreateDialog({ parentId, typeId });
   }
 
   function handleBoardMove(itemId: EntityId, destination: BoardMoveDestination) {
@@ -1271,7 +1316,14 @@ export function App() {
       </main>
 
       {selectedView ? (
-        <WorkItemDetails
+        <Suspense
+          fallback={
+            <div className="task-detail-loading" role="status">
+              Открываем задачу…
+            </div>
+          }
+        >
+          <WorkItemDetails
           key={selectedView.item.id}
           activeTimer={activeTimer}
           activeTimerTaskLabel={activeTimerTaskLabel}
@@ -1288,11 +1340,24 @@ export function App() {
             (comment) => comment.workItemId === selectedView.item.id,
           )}
           currentUserId={currentUser.id}
+          hierarchyAncestors={selectedHierarchyAncestors}
+          hierarchyChildren={selectedHierarchyChildren}
           mode={effectiveTaskViewMode}
+          onAddChild={
+            canCreate && selectedItemIsMutable && defaultSelectedChildType
+              ? () =>
+                  openChildCreate(
+                    selectedView.item.id,
+                    defaultSelectedChildType.id,
+                  )
+              : undefined
+          }
           panelAvailable={taskPanelAvailable}
           panelWidth={taskPanelWidth}
           projectItems={state.workItems.filter(
-            (item) => item.projectId === selectedView.item.projectId,
+            (item) =>
+              item.projectId === selectedView.item.projectId &&
+              !selectedDescendantIds.has(item.id),
           )}
           returnFocusRef={workItemReturnFocusRef}
           stages={state.stages}
@@ -1344,6 +1409,7 @@ export function App() {
             )
           }
           onModeChange={setTaskViewMode}
+          onOpenRelatedItem={openWorkItem}
           onPanelWidthChange={setTaskPanelWidth}
           onSave={saveWorkItem}
           onStartTimer={() =>
@@ -1389,14 +1455,17 @@ export function App() {
               "Запись времени обновлена.",
             )
           }
-          worklogs={state.worklogs}
-        />
+            worklogs={state.worklogs}
+          />
+        </Suspense>
       ) : null}
 
       {createDialog ? (
         <QuickCreateDialog
           defaultBucket={createDialog.destination?.planningBucket}
+          defaultParentId={createDialog.parentId}
           defaultProjectId={selectedProject.id}
+          defaultTypeId={createDialog.typeId}
           projects={activeProjects}
           stages={state.stages}
           types={state.workItemTypes}

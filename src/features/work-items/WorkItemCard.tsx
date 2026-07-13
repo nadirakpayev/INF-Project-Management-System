@@ -1,6 +1,8 @@
 import { useDraggable } from "@dnd-kit/core";
 import { CSS } from "@dnd-kit/utilities";
 import CalendarDays from "lucide-react/dist/esm/icons/calendar-days.mjs";
+import CornerDownRight from "lucide-react/dist/esm/icons/corner-down-right.mjs";
+import ListTree from "lucide-react/dist/esm/icons/list-tree.mjs";
 import MessageCircle from "lucide-react/dist/esm/icons/message-circle.mjs";
 
 import { Avatar } from "../../components/ui/Avatar";
@@ -52,6 +54,28 @@ export function WorkItemCard({
           </span>
         ) : null}
       </span>
+      {view.parent || view.childCount > 0 ? (
+        <span className="work-item-card__hierarchy">
+          {view.parent ? (
+            <span
+              aria-label={`Родитель ${view.project.key}-${view.parent.sequence}`}
+              title={`Родитель: ${view.project.key}-${view.parent.sequence}`}
+            >
+              <CornerDownRight size={12} aria-hidden="true" />
+              {view.project.key}-{view.parent.sequence}
+            </span>
+          ) : null}
+          {view.childCount > 0 ? (
+            <span
+              aria-label={`${view.completedChildCount} из ${view.childCount} дочерних задач выполнено`}
+              title="Прогресс дочерних задач"
+            >
+              <ListTree size={12} aria-hidden="true" />
+              {view.completedChildCount}/{view.childCount}
+            </span>
+          ) : null}
+        </span>
+      ) : null}
       <span className="work-item-card__title">{view.item.title}</span>
       <span className="work-item-card__meta">
         <span className="priority" data-tone={priority.tone}>

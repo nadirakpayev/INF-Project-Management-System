@@ -1,6 +1,8 @@
 import ArrowDownUp from "lucide-react/dist/esm/icons/arrow-down-up.mjs";
 import ArrowLeftRight from "lucide-react/dist/esm/icons/arrow-left-right.mjs";
 import CalendarDays from "lucide-react/dist/esm/icons/calendar-days.mjs";
+import CornerDownRight from "lucide-react/dist/esm/icons/corner-down-right.mjs";
+import ListTree from "lucide-react/dist/esm/icons/list-tree.mjs";
 import LockKeyhole from "lucide-react/dist/esm/icons/lock-keyhole.mjs";
 import { useState } from "react";
 
@@ -95,7 +97,21 @@ export function WorkItemList({
                       <span className="work-item-key">{view.key}</span>
                     </span>
                     <span>{view.item.title}</span>
-                    <small>{view.type.key === "EPIC" ? "Эпик" : view.type.name}</small>
+                    <small className="work-list__hierarchy-meta">
+                      <span>{view.type.key === "EPIC" ? "Эпик" : view.type.name}</span>
+                      {view.parent ? (
+                        <span>
+                          <CornerDownRight size={11} aria-hidden="true" />
+                          Родитель {view.project.key}-{view.parent.sequence}
+                        </span>
+                      ) : null}
+                      {view.childCount > 0 ? (
+                        <span>
+                          <ListTree size={11} aria-hidden="true" />
+                          {view.completedChildCount}/{view.childCount} выполнено
+                        </span>
+                      ) : null}
+                    </small>
                   </button>
                 </td>
                 <td>
@@ -165,6 +181,22 @@ export function WorkItemList({
                   <span className="work-item-key">{view.key}</span>
                 </span>
                 <strong>{view.item.title}</strong>
+                {view.parent || view.childCount > 0 ? (
+                  <span className="work-row-card__hierarchy">
+                    {view.parent ? (
+                      <span>
+                        <CornerDownRight size={11} aria-hidden="true" />
+                        {view.project.key}-{view.parent.sequence}
+                      </span>
+                    ) : null}
+                    {view.childCount > 0 ? (
+                      <span>
+                        <ListTree size={11} aria-hidden="true" />
+                        {view.completedChildCount}/{view.childCount}
+                      </span>
+                    ) : null}
+                  </span>
+                ) : null}
                 <span className="work-row-card__meta">
                   <span className="priority" data-tone={priority.tone}>
                     <PriorityIcon priority={view.item.priority} size={14} />
