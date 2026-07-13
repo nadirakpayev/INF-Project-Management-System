@@ -53,7 +53,7 @@ exit
 
 ```bash
 git clone https://github.com/nadirakpayev/INF-Project-Management-System.git /tmp/inf-project-release
-/tmp/inf-project-release/scripts/preprod/deploy.sh v0.8.0-preprod.1
+/tmp/inf-project-release/scripts/preprod/deploy.sh v0.8.0-preprod.3
 ```
 
 Deploy:
