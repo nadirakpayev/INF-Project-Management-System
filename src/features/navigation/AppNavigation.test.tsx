@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -81,5 +81,29 @@ describe("release navigation", () => {
     );
     expect(onNavigate).toHaveBeenCalledWith("SETTINGS");
     expect(onOpenDataManagement).not.toHaveBeenCalled();
+  });
+
+  it("открывает общий модуль ресурсов из sidebar", async () => {
+    const onNavigate = vi.fn();
+    const view = render(
+      <AppSidebar
+        currentRole="MANAGER"
+        currentUser={currentUser}
+        projects={state.projects.filter((candidate) => !candidate.archivedAt)}
+        section="DASHBOARD"
+        selectedProjectId={project.id}
+        users={[{ role: "MANAGER", user: currentUser }]}
+        onNavigate={onNavigate}
+        onOpenDataManagement={vi.fn()}
+        onReset={vi.fn()}
+        onSelectProject={vi.fn()}
+        onSwitchUser={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(
+      within(view.container).getByRole("button", { name: "Ресурсы" }),
+    );
+    expect(onNavigate).toHaveBeenCalledWith("RESOURCES");
   });
 });

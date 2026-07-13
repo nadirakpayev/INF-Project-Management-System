@@ -14,6 +14,7 @@ export const APP_SECTIONS = [
   "DASHBOARD",
   "MY_WORK",
   "PROJECTS",
+  "RESOURCES",
   "ALL_TASKS",
   "SETTINGS",
   "PROJECT",

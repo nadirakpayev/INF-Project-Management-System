@@ -3212,7 +3212,7 @@
     z-index: 45;
     display: grid;
     height: 68px;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     border-top: 1px solid var(--border);
     background: rgb(255 255 255 / 96%);
     backdrop-filter: blur(12px);

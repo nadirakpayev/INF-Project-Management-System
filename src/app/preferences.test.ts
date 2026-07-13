@@ -146,6 +146,18 @@ describe("app preferences", () => {
     ).toBe(TASK_PANEL_WIDTH_MAX);
   });
 
+  it("сохраняет общий раздел ресурсов как самостоятельный контекст", () => {
+    const storage = new MemoryStorage();
+    const resourcePreferences: AppPreferences = {
+      ...preferences,
+      section: "RESOURCES",
+      selectedWorkItemId: undefined,
+    };
+
+    expect(saveAppPreferences(resourcePreferences, storage)).toBe(true);
+    expect(loadAppPreferences(storage).section).toBe("RESOURCES");
+  });
+
   it.each([
     ["malformed JSON", "{not-json"],
     [

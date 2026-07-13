@@ -7,6 +7,7 @@ import RotateCcw from "lucide-react/dist/esm/icons/rotate-ccw.mjs";
 import Search from "lucide-react/dist/esm/icons/search.mjs";
 import Settings from "lucide-react/dist/esm/icons/settings.mjs";
 import SquareCheckBig from "lucide-react/dist/esm/icons/square-check-big.mjs";
+import UsersRound from "lucide-react/dist/esm/icons/users-round.mjs";
 
 import { Avatar } from "../../components/ui/Avatar";
 import { IconButton } from "../../components/ui/IconButton";
@@ -107,6 +108,16 @@ export function AppSidebar({
         >
           <Folder size={18} strokeWidth={1.8} />
           <span>Проекты</span>
+        </button>
+        <button
+          className="sidebar-nav__item"
+          data-active={section === "RESOURCES"}
+          aria-current={section === "RESOURCES" ? "page" : undefined}
+          type="button"
+          onClick={() => onNavigate("RESOURCES")}
+        >
+          <UsersRound size={18} strokeWidth={1.8} />
+          <span>Ресурсы</span>
         </button>
         <button
           className="sidebar-nav__item"
@@ -273,6 +284,15 @@ export function MobileBottomNav({
       >
         <FolderKanban size={21} />
         <span>Проекты</span>
+      </button>
+      <button
+        type="button"
+        data-active={section === "RESOURCES"}
+        aria-current={section === "RESOURCES" ? "page" : undefined}
+        onClick={() => onNavigate("RESOURCES")}
+      >
+        <UsersRound size={21} />
+        <span>Ресурсы</span>
       </button>
       <button
         type="button"

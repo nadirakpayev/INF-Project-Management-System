@@ -587,7 +587,10 @@ export function App() {
 
   function handleGlobalSearchChange(value: string) {
     setSearch(value);
-    if (value.trim() && section === "DASHBOARD") {
+    if (
+      value.trim() &&
+      (section === "DASHBOARD" || section === "RESOURCES")
+    ) {
       setSection("ALL_TASKS");
     }
   }
@@ -1082,6 +1085,8 @@ export function App() {
               ? selectedProject.name
               : section === "DASHBOARD"
                 ? "Обзор портфеля"
+                : section === "RESOURCES"
+                  ? "Ресурсы"
                 : section === "SETTINGS"
                   ? "Настройки"
                 : "Inf Project"
@@ -1194,7 +1199,7 @@ export function App() {
               ) : projectTab === "WORKLOAD" ? (
                 <ResourcePlanningView
                   canSchedule={canEditInProject}
-                  project={selectedProject}
+                  scope={{ kind: "PROJECT", projectId: selectedProject.id }}
                   state={state}
                   today={today}
                   onOpenWorkItem={openWorkItem}
@@ -1258,6 +1263,16 @@ export function App() {
                 today={today}
                 onOpenProject={openProject}
                 onOpenWorkItem={openWorkItemFromPortfolio}
+              />
+            ) : section === "RESOURCES" ? (
+              <ResourcePlanningView
+                canSchedule={canEdit}
+                initialRangeWeeks={2}
+                scope={{ kind: "WORKSPACE", workspaceId }}
+                state={state}
+                today={today}
+                onOpenWorkItem={openWorkItem}
+                onScheduleWorkItem={scheduleWorkItem}
               />
             ) : (
               <div className="global-content">
