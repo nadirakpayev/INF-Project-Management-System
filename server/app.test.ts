@@ -1,0 +1,325 @@
+import { afterEach, describe, expect, it } from "vitest";
+
+import { createSeedState, SEED_IDS } from "../src/data/seed";
+import type { DomainState } from "../src/domain/types";
+import { buildApp } from "./app";
+import {
+  InMemorySharedStateStore,
+  type SharedStateSnapshot,
+} from "./shared-state-store";
+
+const apps: ReturnType<typeof buildApp>[] = [];
+
+function createTestApp(allowSharedStateReplace = false) {
+  const seed = createSeedState(new Date("2026-07-13T12:00:00.000Z"));
+  const store = new InMemorySharedStateStore(seed);
+  const app = buildApp({ store, allowSharedStateReplace });
+  apps.push(app);
+  return { app, seed, store };
+}
+
+function updateTitleRequest(
+  requestId: string,
+  expectedRevision: number,
+  title: string,
+) {
+  return {
+    requestId,
+    expectedRevision,
+    commands: [
+      {
+        type: "UPDATE_WORK_ITEM",
+        actorId: SEED_IDS.users.alina,
+        workItemId: "work-item-pm-2",
+        input: { title },
+      },
+    ],
+  };
+}
+
+afterEach(async () => {
+  await Promise.all(apps.splice(0).map((app) => app.close()));
+});
+
+describe("shared-state API", () => {
+  it("separates liveness, readiness, and shared state", async () => {
+    const { app, seed } = createTestApp();
+
+    const live = await app.inject({ method: "GET", url: "/api/health/live" });
+    const ready = await app.inject({ method: "GET", url: "/api/health/ready" });
+    const state = await app.inject({ method: "GET", url: "/api/state" });
+
+    expect(live.statusCode).toBe(200);
+    expect(live.json()).toEqual({ status: "live" });
+    expect(ready.statusCode).toBe(200);
+    expect(ready.json()).toEqual({ status: "ready" });
+    expect(state.statusCode).toBe(200);
+    expect(state.json()).toMatchObject({
+      revision: 0,
+      state: { schemaVersion: seed.schemaVersion },
+      capabilities: { replaceState: false },
+    });
+  });
+
+  it("applies a command batch atomically and increments the revision once", async () => {
+    const { app } = createTestApp();
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: updateTitleRequest("request-update-1", 0, "Общее название"),
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json();
+    expect(body.revision).toBe(1);
+    expect(
+      body.state.workItems.find(
+        (item: { id: string }) => item.id === "work-item-pm-2",
+      ).title,
+    ).toBe("Общее название");
+  });
+
+  it("uses one actor for a batch but restores the shared user anchor", async () => {
+    const { app, seed } = createTestApp();
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: {
+        requestId: "request-comment-batch",
+        expectedRevision: 0,
+        commands: [
+          {
+            type: "ADD_COMMENT",
+            actorId: SEED_IDS.users.daniyar,
+            workItemId: "work-item-pm-2",
+            body: "Первый комментарий",
+            commentId: "comment-preprod-1",
+          },
+          {
+            type: "ADD_COMMENT",
+            actorId: SEED_IDS.users.daniyar,
+            workItemId: "work-item-pm-2",
+            body: "Второй комментарий",
+            commentId: "comment-preprod-2",
+          },
+        ],
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      revision: 1,
+      state: { currentUserId: seed.currentUserId },
+    });
+    expect(response.json().state.comments).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "comment-preprod-1" }),
+        expect.objectContaining({ id: "comment-preprod-2" }),
+      ]),
+    );
+  });
+
+  it("returns the current snapshot without applying a duplicate request", async () => {
+    const { app } = createTestApp();
+    const firstRequest = updateTitleRequest("request-idempotent", 0, "Первое изменение");
+
+    const first = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: firstRequest,
+    });
+    await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: updateTitleRequest("request-next", 1, "Второе изменение"),
+    });
+    const replay = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: firstRequest,
+    });
+    const current = await app.inject({ method: "GET", url: "/api/state" });
+
+    expect(first.json().revision).toBe(1);
+    expect(replay.statusCode).toBe(200);
+    expect(replay.headers["idempotency-replayed"]).toBe("true");
+    expect(replay.json().revision).toBe(2);
+    expect(current.json().revision).toBe(2);
+    expect(replay.json().state).toEqual(current.json().state);
+  });
+
+  it("returns the current snapshot for an optimistic concurrency conflict", async () => {
+    const { app } = createTestApp();
+    await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: updateTitleRequest("request-winner", 0, "Победившее изменение"),
+    });
+
+    const conflict = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: updateTitleRequest("request-stale", 0, "Устаревшее изменение"),
+    });
+
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json()).toMatchObject({
+      error: { code: "REVISION_CONFLICT" },
+      revision: 1,
+      capabilities: { replaceState: false },
+    });
+  });
+
+  it("rejects reuse of a requestId for a different request", async () => {
+    const { app } = createTestApp();
+    await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: updateTitleRequest("request-reused", 0, "Первое изменение"),
+    });
+    const reused = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: updateTitleRequest("request-reused", 1, "Другое изменение"),
+    });
+
+    expect(reused.statusCode).toBe(409);
+    expect(reused.json().error.code).toBe("IDEMPOTENCY_KEY_REUSED");
+  });
+
+  it.each([
+    {
+      name: "an empty batch",
+      payload: { requestId: "request-empty", expectedRevision: 0, commands: [] },
+    },
+    {
+      name: "SET_CURRENT_USER",
+      payload: {
+        requestId: "request-local-preference",
+        expectedRevision: 0,
+        commands: [{ type: "SET_CURRENT_USER", userId: SEED_IDS.users.alina }],
+      },
+    },
+    {
+      name: "mixed actors",
+      payload: {
+        requestId: "request-mixed-actors",
+        expectedRevision: 0,
+        commands: [
+          {
+            type: "ADD_COMMENT",
+            actorId: SEED_IDS.users.alina,
+            workItemId: "work-item-pm-2",
+            body: "Комментарий 1",
+          },
+          {
+            type: "ADD_COMMENT",
+            actorId: SEED_IDS.users.daniyar,
+            workItemId: "work-item-pm-2",
+            body: "Комментарий 2",
+          },
+        ],
+      },
+    },
+    {
+      name: "a malformed command",
+      payload: {
+        requestId: "request-malformed",
+        expectedRevision: 0,
+        commands: [
+          {
+            type: "UPDATE_WORK_ITEM",
+            actorId: SEED_IDS.users.alina,
+            workItemId: "work-item-pm-2",
+            input: { title: 42 },
+          },
+        ],
+      },
+    },
+  ])("rejects $name before mutation", async ({ payload }) => {
+    const { app } = createTestApp();
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload,
+    });
+    const state = await app.inject({ method: "GET", url: "/api/state" });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error.code).toBe("INVALID_REQUEST");
+    expect(state.json().revision).toBe(0);
+  });
+
+  it("maps a domain error to a client response", async () => {
+    const { app } = createTestApp();
+    const request = updateTitleRequest("request-missing", 0, "Название");
+    request.commands[0].workItemId = "missing-work-item";
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: request,
+    });
+
+    expect(response.statusCode).toBe(404);
+    expect(response.json().error.code).toBe("NOT_FOUND");
+  });
+
+  it("keeps shared state replacement disabled by default", async () => {
+    const { app, seed } = createTestApp();
+    const response = await app.inject({
+      method: "PUT",
+      url: "/api/state",
+      payload: { state: seed },
+    });
+
+    expect(response.statusCode).toBe(403);
+    expect(response.json().error.code).toBe("SHARED_STATE_REPLACE_DISABLED");
+  });
+
+  it("replaces a valid state only when the capability is enabled", async () => {
+    const { app, seed } = createTestApp(true);
+    const replacement: DomainState = {
+      ...seed,
+      projects: seed.projects.map((project) =>
+        project.id === SEED_IDS.projects.pmSystem
+          ? { ...project, name: "PREPROD проект" }
+          : project,
+      ),
+    };
+
+    const response = await app.inject({
+      method: "PUT",
+      url: "/api/state",
+      payload: { state: replacement },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      revision: 1,
+      capabilities: { replaceState: true },
+    });
+  });
+
+  it("does not expose unexpected error details", async () => {
+    class FailingStore extends InMemorySharedStateStore {
+      async read(): Promise<SharedStateSnapshot> {
+        throw new Error("postgres://secret-user:secret-password@database/internal");
+      }
+    }
+
+    const store = new FailingStore(createSeedState());
+    const app = buildApp({ store });
+    apps.push(app);
+    const response = await app.inject({ method: "GET", url: "/api/state" });
+
+    expect(response.statusCode).toBe(500);
+    expect(response.body).not.toContain("secret-user");
+    expect(response.json()).toEqual({
+      error: {
+        code: "INTERNAL_ERROR",
+        message: "Внутренняя ошибка сервера.",
+      },
+    });
+  });
+});

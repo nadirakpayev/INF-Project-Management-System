@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { Button } from "../../components/ui/Button";
 import { Avatar } from "../../components/ui/Avatar";
 import { Modal } from "../../components/ui/Modal";
 import { TextField } from "../../components/ui/TextField";
 import { VisualSelect } from "../../components/ui/VisualSelect";
+import type { ActionResult } from "../../domain/action-result";
 import { normalizeProjectKey } from "../../domain/invariants";
 import type {
   EntityId,
@@ -29,7 +30,7 @@ export interface ProjectFormInput {
 interface ProjectDialogProps {
   defaultOwnerId?: EntityId;
   onDismiss: () => void;
-  onSave: (input: ProjectFormInput) => boolean;
+  onSave: (input: ProjectFormInput) => ActionResult;
   project?: Project;
   users: User[];
 }
@@ -55,8 +56,11 @@ export function ProjectDialog({
   const [startDate, setStartDate] = useState(project?.startDate ?? "");
   const [targetDate, setTargetDate] = useState(project?.targetDate ?? "");
   const [error, setError] = useState<string>();
+  const savePendingRef = useRef(false);
+  const [saving, setSaving] = useState(false);
 
-  function handleSave() {
+  async function handleSave() {
+    if (savePendingRef.current) return;
     const normalizedKey = normalizeProjectKey(key || name);
     if (!name.trim()) {
       setError("Введите название проекта.");
@@ -70,19 +74,26 @@ export function ProjectDialog({
       setError("Дата начала не может быть позже целевой даты.");
       return;
     }
-    const saved = onSave({
-      description: description.trim() || undefined,
-      health,
-      key: normalizedKey,
-      name: name.trim(),
-      ownerId,
-      startDate: startDate || undefined,
-      status,
-      summary: summary.trim() || undefined,
-      targetDate: targetDate || undefined,
-    });
-    if (saved) {
-      onDismiss();
+    savePendingRef.current = true;
+    setSaving(true);
+    try {
+      const saved = await onSave({
+        description: description.trim() || undefined,
+        health,
+        key: normalizedKey,
+        name: name.trim(),
+        ownerId,
+        startDate: startDate || undefined,
+        status,
+        summary: summary.trim() || undefined,
+        targetDate: targetDate || undefined,
+      });
+      if (saved) {
+        onDismiss();
+      }
+    } finally {
+      savePendingRef.current = false;
+      setSaving(false);
     }
   }
 
@@ -92,13 +103,19 @@ export function ProjectDialog({
       size="lg"
       title={project ? "Изменить проект" : "Новый проект"}
       description="Daily-поверхность использует готовые типы и workflow; настройки схем появятся позже."
-      onDismiss={onDismiss}
+      onDismiss={() => {
+        if (!saving) onDismiss();
+      }}
       footer={
         <>
-          <Button variant="ghost" onClick={onDismiss}>
+          <Button variant="ghost" disabled={saving} onClick={onDismiss}>
             Отмена
           </Button>
-          <Button variant="primary" onClick={handleSave}>
+          <Button
+            variant="primary"
+            loading={saving}
+            onClick={() => void handleSave()}
+          >
             {project ? "Сохранить" : "Создать проект"}
           </Button>
         </>

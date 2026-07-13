@@ -19,6 +19,7 @@ import {
 import { IconButton } from "../../components/ui/IconButton";
 import { Modal } from "../../components/ui/Modal";
 import { TextField } from "../../components/ui/TextField";
+import type { ActionResult } from "../../domain/action-result";
 import type { EntityId, UserStatus, WorkspaceRole } from "../../domain/types";
 import {
   UserDialog,
@@ -33,10 +34,10 @@ type StatusFilter = UserStatus | "ALL";
 export interface UserManagementPanelProps {
   canManage: boolean;
   currentUserId: EntityId;
-  onAddUser: (values: UserDialogValues) => boolean;
-  onSetUserRole: (userId: EntityId, role: WorkspaceRole) => boolean;
-  onSetUserStatus: (userId: EntityId, status: UserStatus) => boolean;
-  onUpdateUser: (userId: EntityId, values: UserDialogValues) => boolean;
+  onAddUser: (values: UserDialogValues) => ActionResult;
+  onSetUserRole: (userId: EntityId, role: WorkspaceRole) => ActionResult;
+  onSetUserStatus: (userId: EntityId, status: UserStatus) => ActionResult;
+  onUpdateUser: (userId: EntityId, values: UserDialogValues) => ActionResult;
   users: readonly SettingsUserRecord[];
 }
 
@@ -186,15 +187,15 @@ export function UserManagementPanel({
     setPendingStatus({ record, status });
   }
 
-  function handleDialogSubmit(values: UserDialogValues) {
+  async function handleDialogSubmit(values: UserDialogValues): Promise<boolean> {
     if (editor?.mode === "ADD") {
-      const saved = onAddUser(values);
+      const saved = await onAddUser(values);
       if (saved) setEditor(undefined);
       return saved;
     }
     if (!editedRecord) return false;
 
-    const saved = onUpdateUser(editedRecord.user.id, values);
+    const saved = await onUpdateUser(editedRecord.user.id, values);
     if (!saved) return false;
 
     setEditor(undefined);
@@ -401,9 +402,9 @@ export function UserManagementPanel({
               </Button>
               <Button
                 variant={pendingStatus.status === "INACTIVE" ? "danger" : "primary"}
-                onClick={() => {
+                onClick={async () => {
                   if (
-                    onSetUserStatus(
+                    await onSetUserStatus(
                       pendingStatus.record.user.id,
                       pendingStatus.status,
                     )

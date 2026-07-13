@@ -7,6 +7,7 @@ import { useRef, useState, type ChangeEvent } from "react";
 
 import { Button } from "../../components/ui/Button";
 import { Modal } from "../../components/ui/Modal";
+import type { ActionResult } from "../../domain/action-result";
 import type { DomainState } from "../../domain/types";
 import type {
   DomainImportPreview,
@@ -20,10 +21,11 @@ interface ImportCandidate {
 }
 
 interface DataManagementDialogProps {
+  allowImport?: boolean;
   onDismiss: () => void;
   onDismissRecovery: () => void;
   onExportData: () => string;
-  onImportData: (raw: string) => boolean;
+  onImportData: (raw: string) => ActionResult;
   onImported: () => void;
   onPreviewImport: (raw: string) => DomainImportPreview | undefined;
   recovery?: RepositoryRecoveryInfo;
@@ -63,6 +65,7 @@ function formatSavedAt(value?: string): string {
 }
 
 export function DataManagementDialog({
+  allowImport = true,
   onDismiss,
   onDismissRecovery,
   onExportData,
@@ -88,8 +91,8 @@ export function DataManagementDialog({
     setCandidate({ fileName: file.name, preview, raw });
   }
 
-  function handleImport() {
-    if (!candidate || !onImportData(candidate.raw)) return;
+  async function handleImport() {
+    if (!candidate || !allowImport || !(await onImportData(candidate.raw))) return;
     onImported();
     onDismiss();
   }
@@ -106,7 +109,7 @@ export function DataManagementDialog({
           <Button variant="ghost" onClick={onDismiss}>
             Закрыть
           </Button>
-          <Button variant="primary" disabled={!candidate} onClick={handleImport}>
+          <Button variant="primary" disabled={!candidate || !allowImport} onClick={handleImport}>
             <Upload size={16} aria-hidden="true" />
             Импортировать проверенный файл
           </Button>
@@ -200,11 +203,16 @@ export function DataManagementDialog({
               ref={fileInputRef}
               type="file"
               accept="application/json,.json"
+              disabled={!allowImport}
               onChange={handleFileChange}
             />
           </label>
 
-          {candidate ? (
+          {!allowImport ? (
+            <p className="data-management__hint">
+              Импорт с заменой общих данных отключён в PREPROD до появления авторизации и резервного копирования.
+            </p>
+          ) : candidate ? (
             <div className="data-import-preview" aria-live="polite">
               <FileCheck2 size={20} aria-hidden="true" />
               <div>

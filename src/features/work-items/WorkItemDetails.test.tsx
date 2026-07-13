@@ -1,13 +1,14 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { TaskViewMode } from "../../app/preferences";
 import { createSeedState } from "../../data/seed";
+import type { ActionResult } from "../../domain/action-result";
 import type { LogWorkInput } from "../../domain/commands";
 import { getAvailableTransitionsForItem } from "../../domain/workflow";
-import { buildWorkItemView } from "./view-model";
+import { buildWorkItemView, type WorkItemView } from "./view-model";
 import {
   WorkItemDetails,
   type WorkItemUpdateInput,
@@ -22,17 +23,19 @@ afterEach(cleanup);
 interface HarnessProps {
   canEdit?: boolean;
   initialMode?: TaskViewMode;
-  onAddComment?: (body: string) => boolean;
+  itemView?: WorkItemView;
+  onAddComment?: (body: string) => ActionResult;
   onDismiss?: () => void;
   onModeChange?: (mode: TaskViewMode) => void;
   onLogWork?: (input: LogWorkInput) => boolean;
-  onSave?: (updates: WorkItemUpdateInput) => boolean;
+  onSave?: (updates: WorkItemUpdateInput) => ActionResult;
   onStartTimer?: () => boolean;
 }
 
 function Harness({
   canEdit = true,
   initialMode = "PANEL",
+  itemView = view,
   onAddComment = vi.fn(() => true),
   onDismiss = vi.fn(),
   onModeChange = vi.fn(),
@@ -66,7 +69,7 @@ function Harness({
       stages={state.stages}
       types={state.workItemTypes}
       users={state.users}
-      view={view}
+      view={itemView}
       onAddComment={onAddComment}
       onArchive={vi.fn()}
       onDismiss={onDismiss}
@@ -188,7 +191,116 @@ describe("work item details release 0.4", () => {
     fireEvent.change(comment, { target: { value: "Комментарий с клавиатуры" } });
     fireEvent.keyDown(comment, { key: "Enter", ctrlKey: true });
     expect(onAddComment).toHaveBeenCalledWith("Комментарий с клавиатуры");
-    expect(comment).toHaveValue("");
+    await waitFor(() => expect(comment).toHaveValue(""));
+  });
+
+  it("принимает удалённое изменение нетронутого поля и сохраняет локальную правку", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn(() => true);
+    const { rerender } = render(<Harness itemView={view} onSave={onSave} />);
+    const localTitle = `${item.title} — локальное уточнение`;
+    const remoteDescription = "Описание, обновлённое коллегой";
+
+    await user.clear(screen.getByRole("textbox", { name: "Название" }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Название" }),
+      localTitle,
+    );
+
+    const remoteView: WorkItemView = {
+      ...view,
+      item: { ...view.item, description: remoteDescription },
+    };
+    rerender(<Harness itemView={remoteView} onSave={onSave} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("textbox", { name: "Название" })).toHaveValue(
+        localTitle,
+      );
+      expect(screen.getByRole("textbox", { name: "Описание" })).toHaveValue(
+        remoteDescription,
+      );
+    });
+
+    await user.click(screen.getByRole("button", { name: /^Сохранить/ }));
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          description: remoteDescription,
+          title: localTitle,
+        }),
+      ),
+    );
+  });
+
+  it("блокирует сохранение конфликта до повторного изменения поля пользователем", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn(() => true);
+    const { rerender } = render(<Harness itemView={view} onSave={onSave} />);
+    const title = screen.getByRole("textbox", { name: "Название" });
+    const localTitle = `${item.title} — локальная версия`;
+
+    await user.clear(title);
+    await user.type(title, localTitle);
+
+    const remoteView: WorkItemView = {
+      ...view,
+      item: { ...view.item, title: `${item.title} — версия коллеги` },
+    };
+    rerender(<Harness itemView={remoteView} onSave={onSave} />);
+
+    expect(
+      await screen.findByText(/Коллега одновременно изменил поля: название/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Название" })).toHaveValue(
+      localTitle,
+    );
+
+    await user.click(screen.getByRole("button", { name: /^Сохранить/ }));
+    expect(onSave).not.toHaveBeenCalled();
+
+    const reviewedTitle = `${localTitle} — проверено`;
+    await user.clear(screen.getByRole("textbox", { name: "Название" }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Название" }),
+      reviewedTitle,
+    );
+    expect(
+      screen.queryByText(/Коллега одновременно изменил поля: название/),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^Сохранить/ }));
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({ title: reviewedTitle }),
+      ),
+    );
+  });
+
+  it("не отправляет комментарий повторно, пока первый запрос не завершён", async () => {
+    let resolveComment: ((result: boolean) => void) | undefined;
+    const pendingComment = new Promise<boolean>((resolve) => {
+      resolveComment = resolve;
+    });
+    const onAddComment = vi.fn(() => pendingComment);
+    render(<Harness onAddComment={onAddComment} />);
+
+    const comment = screen.getByRole("textbox", { name: "Новый комментарий" });
+    fireEvent.change(comment, { target: { value: "Один комментарий" } });
+    const submit = screen.getByRole("button", { name: "Добавить комментарий" });
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(onAddComment).toHaveBeenCalledOnce());
+    expect(screen.getByRole("button", { name: "Добавить комментарий" })).toBeDisabled();
+    fireEvent.keyDown(comment, { key: "Enter", ctrlKey: true });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Добавить комментарий" }),
+    );
+    expect(onAddComment).toHaveBeenCalledOnce();
+
+    resolveComment?.(true);
+    await waitFor(() => expect(comment).toHaveValue(""));
   });
 
   it("не показывает editable-affordance пользователю только для чтения", () => {

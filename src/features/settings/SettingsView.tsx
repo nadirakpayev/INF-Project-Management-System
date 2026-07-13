@@ -8,6 +8,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 
 import { Button } from "../../components/ui/Button";
 import { TextField } from "../../components/ui/TextField";
+import type { ActionResult } from "../../domain/action-result";
 import type { EntityId, UserStatus, Workspace, WorkspaceRole } from "../../domain/types";
 import {
   DataSettingsPanel,
@@ -31,6 +32,7 @@ export interface WorkspaceSettingsValues {
 }
 
 export interface SettingsViewProps {
+  canReplaceData?: boolean;
   canManage: boolean;
   currentUserId: EntityId;
   dataSummary: SettingsDataSummary;
@@ -40,11 +42,12 @@ export interface SettingsViewProps {
   onOpenDataManagement: () => void;
   onResetDemo: () => void;
   onSaveWorkspace?: (values: WorkspaceSettingsValues) => void;
-  onSetUserRole: (userId: EntityId, role: WorkspaceRole) => boolean;
-  onSetUserStatus: (userId: EntityId, status: UserStatus) => boolean;
-  onUpdateUser: (userId: EntityId, values: UserDialogValues) => boolean;
+  onSetUserRole: (userId: EntityId, role: WorkspaceRole) => ActionResult;
+  onSetUserStatus: (userId: EntityId, status: UserStatus) => ActionResult;
+  onUpdateUser: (userId: EntityId, values: UserDialogValues) => ActionResult;
   users: readonly SettingsUserRecord[];
   workspace: Workspace;
+  sharedMode?: boolean;
 }
 
 const TAB_COPY: Record<SettingsTab, { icon: ReactNode; label: string }> = {
@@ -135,6 +138,7 @@ function WorkspacePanel({ canManage, onSave, workspace }: WorkspacePanelProps) {
 }
 
 export function SettingsView({
+  canReplaceData = true,
   canManage,
   currentUserId,
   dataSummary,
@@ -149,6 +153,7 @@ export function SettingsView({
   onUpdateUser,
   users,
   workspace,
+  sharedMode = false,
 }: SettingsViewProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(defaultTab);
 
@@ -194,11 +199,13 @@ export function SettingsView({
           <RoleAccessPanel />
         ) : (
           <DataSettingsPanel
+            canReplaceData={canReplaceData}
             canManage={canManage}
             dataSummary={dataSummary}
             hasRecovery={hasRecovery}
             onOpenDataManagement={onOpenDataManagement}
             onResetDemo={onResetDemo}
+            sharedMode={sharedMode}
           />
         )}
       </div>
