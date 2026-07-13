@@ -36,6 +36,14 @@ export type WorkItemPriority =
 export type PlanningBucket = "BACKLOG" | "ACTIVE";
 export type WorkflowStatusCategory = "TODO" | "IN_PROGRESS" | "DONE";
 export type WorkItemHierarchyLevel = 1 | 2 | 3;
+export const NOTIFICATION_KINDS = [
+  "MENTION",
+  "REPLY",
+  "ASSIGNED",
+  "WATCHED_COMMENT",
+  "WATCHED_STATUS",
+] as const;
+export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
 export interface Workspace extends BaseEntity {
   name: string;
@@ -162,6 +170,7 @@ export interface WorkItem extends BaseEntity {
   originalEstimateMinutes?: number;
   remainingEstimateMinutes?: number;
   labels: string[];
+  watcherIds?: EntityId[];
   previousKeys?: string[];
   parentId?: EntityId;
   directStageId?: EntityId;
@@ -195,6 +204,16 @@ export interface ActiveTimer {
   userId: EntityId;
   workItemId: EntityId;
   startedAt: IsoDateTime;
+}
+
+export interface Notification extends BaseEntity {
+  occurredAt: IsoDateTime;
+  userId: EntityId;
+  actorId: EntityId;
+  workItemId: EntityId;
+  kind: NotificationKind;
+  sourceCommentId?: EntityId;
+  readAt?: IsoDateTime;
 }
 
 export type ActivityEntityType =
@@ -266,4 +285,5 @@ export interface DomainState {
   worklogs: Worklog[];
   activeTimers: ActiveTimer[];
   activityEvents: ActivityEvent[];
+  notifications?: Notification[];
 }

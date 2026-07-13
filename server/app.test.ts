@@ -207,6 +207,112 @@ describe("shared-state API", () => {
       parentCommentId: "comment-api-root",
       mentions: [{ userId: maria.id, start: 0, end: token.length }],
     });
+    expect(response.json().state.notifications).toEqual([
+      expect.objectContaining({
+        userId: maria.id,
+        actorId: SEED_IDS.users.daniyar,
+        workItemId: "work-item-pm-2",
+        kind: "MENTION",
+        sourceCommentId: "comment-api-reply",
+      }),
+    ]);
+  });
+
+  it("supports viewer watch, idempotent replay, watched comment and self-read", async () => {
+    const { app } = createTestApp();
+    const watchPayload = {
+      requestId: "request-watch-api",
+      expectedRevision: 0,
+      commands: [
+        {
+          type: "WATCH_WORK_ITEM",
+          actorId: SEED_IDS.users.olga,
+          workItemId: "work-item-pm-2",
+        },
+      ],
+    };
+    const watched = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: watchPayload,
+    });
+    const replay = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: watchPayload,
+    });
+    expect(watched.statusCode).toBe(200);
+    expect(replay.headers["idempotency-replayed"]).toBe("true");
+    expect(
+      replay
+        .json()
+        .state.workItems.find(
+          (item: { id: string }) => item.id === "work-item-pm-2",
+        ).watcherIds,
+    ).toEqual([SEED_IDS.users.olga]);
+
+    const commented = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: {
+        requestId: "request-watched-comment-api",
+        expectedRevision: 1,
+        commands: [
+          {
+            type: "ADD_COMMENT",
+            actorId: SEED_IDS.users.alina,
+            workItemId: "work-item-pm-2",
+            body: "Обновление для наблюдателя",
+            commentId: "comment-watched-api",
+          },
+        ],
+      },
+    });
+    expect(commented.statusCode).toBe(200);
+    const notification = commented.json().state.notifications[0];
+    expect(notification).toMatchObject({
+      userId: SEED_IDS.users.olga,
+      kind: "WATCHED_COMMENT",
+      sourceCommentId: "comment-watched-api",
+    });
+
+    const read = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: {
+        requestId: "request-read-notification-api",
+        expectedRevision: 2,
+        commands: [
+          {
+            type: "SET_NOTIFICATION_READ",
+            actorId: SEED_IDS.users.olga,
+            notificationId: notification.id,
+            read: true,
+          },
+        ],
+      },
+    });
+    expect(read.statusCode).toBe(200);
+    expect(read.json().state.notifications[0].readAt).toEqual(expect.any(String));
+
+    const forbidden = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: {
+        requestId: "request-read-foreign-notification-api",
+        expectedRevision: 3,
+        commands: [
+          {
+            type: "SET_NOTIFICATION_READ",
+            actorId: SEED_IDS.users.maria,
+            notificationId: notification.id,
+            read: false,
+          },
+        ],
+      },
+    });
+    expect(forbidden.statusCode).toBe(403);
+    expect(forbidden.json().error.code).toBe("FORBIDDEN");
   });
 
   it("returns the current snapshot without applying a duplicate request", async () => {
@@ -362,6 +468,21 @@ describe("shared-state API", () => {
                 end: 13,
               },
             ],
+          },
+        ],
+      },
+    },
+    {
+      name: "a malformed notification read flag",
+      payload: {
+        requestId: "request-malformed-notification-read",
+        expectedRevision: 0,
+        commands: [
+          {
+            type: "SET_NOTIFICATION_READ",
+            actorId: SEED_IDS.users.olga,
+            notificationId: "notification-1",
+            read: "yes",
           },
         ],
       },

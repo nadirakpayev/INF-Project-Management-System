@@ -113,6 +113,13 @@ const WorkItemDetails = lazy(async () => {
   return { default: module.WorkItemDetails };
 });
 
+const NotificationInboxView = lazy(async () => {
+  const module = await import(
+    "../features/notifications/NotificationInboxView"
+  );
+  return { default: module.NotificationInboxView };
+});
+
 type ProjectDialogState =
   | { mode: "CREATE" }
   | { mode: "EDIT"; projectId: EntityId };
@@ -416,6 +423,12 @@ export function App() {
   const activeUserOptions = workspaceUserRecords.filter(
     ({ user }) => user.status === "ACTIVE",
   );
+  const currentNotifications = (state.notifications ?? []).filter(
+    (notification) => notification.userId === currentUser.id,
+  );
+  const unreadNotificationCount = currentNotifications.filter(
+    (notification) => !notification.readAt,
+  ).length;
 
   const canCreate = can(currentRole, "CREATE_WORK_ITEMS");
   const canEdit = can(currentRole, "EDIT_WORK_ITEMS");
@@ -524,6 +537,8 @@ export function App() {
   const selectedItemIsMutable = selectedItem
     ? activeProjectIds.has(selectedItem.projectId)
     : false;
+  const selectedItemWatcherIds = selectedItem?.watcherIds ?? [];
+  const selectedItemIsWatched = selectedItemWatcherIds.includes(currentUser.id);
   const availableTransitions =
     selectedItem && canTransition && selectedItemIsMutable
       ? getAvailableTransitionsForItem(state, selectedItem, currentUser.id)
@@ -678,6 +693,7 @@ export function App() {
     const sectionTitles: Record<Exclude<AppSection, "PROJECT">, string> = {
       ALL_TASKS: "Все задачи",
       DASHBOARD: "Обзор",
+      INBOX: "Входящие",
       MY_WORK: "Моя работа",
       PROJECTS: "Проекты",
       RESOURCES: "Ресурсы",
@@ -879,14 +895,16 @@ export function App() {
     setSearch(value);
     if (
       value.trim() &&
-      (section === "DASHBOARD" || section === "RESOURCES")
+      (section === "DASHBOARD" ||
+        section === "INBOX" ||
+        section === "RESOURCES")
     ) {
       navigate("ALL_TASKS");
     }
   }
 
   function openMobileSearch() {
-    if (section === "DASHBOARD") {
+    if (section === "DASHBOARD" || section === "INBOX") {
       navigate("ALL_TASKS");
     }
     setMobileSearchOpen(true);
@@ -1480,6 +1498,7 @@ export function App() {
         projects={activeProjects}
         section={section}
         selectedProjectId={selectedProject.id}
+        unreadCount={unreadNotificationCount}
         users={activeUserOptions}
       />
 
@@ -1511,6 +1530,7 @@ export function App() {
             projects={activeProjects}
             section={section}
             selectedProjectId={selectedProject.id}
+            unreadCount={unreadNotificationCount}
             users={activeUserOptions}
           />
         ) : null}
@@ -1526,6 +1546,8 @@ export function App() {
                 ? "Обзор портфеля"
                 : section === "RESOURCES"
                   ? "Ресурсы"
+                : section === "INBOX"
+                  ? "Входящие"
                 : section === "SETTINGS"
                   ? "Настройки"
                 : "Inf Project"
@@ -1694,9 +1716,11 @@ export function App() {
             <GlobalHeader
               canCreate={canCreateAnywhere}
               onCreate={() => setCreateDialog({})}
+              onOpenInbox={() => navigate("INBOX")}
               onSearchChange={handleGlobalSearchChange}
               search={search}
               searchInputRef={searchInputRef}
+              unreadCount={unreadNotificationCount}
             />
             {section === "DASHBOARD" ? (
               <ReleaseDashboard
@@ -1707,6 +1731,39 @@ export function App() {
                 onOpenProject={openProject}
                 onOpenWorkItem={openWorkItemFromPortfolio}
               />
+            ) : section === "INBOX" ? (
+              <div className="global-content">
+                <Suspense
+                  fallback={
+                    <div className="section-loading" role="status">
+                      Открываем входящие…
+                    </div>
+                  }
+                >
+                  <NotificationInboxView
+                    currentUserId={currentUser.id}
+                    state={state}
+                    onMarkAllRead={() =>
+                      execute(
+                        {
+                          type: "MARK_ALL_NOTIFICATIONS_READ",
+                          actorId: currentUser.id,
+                        },
+                        "Все уведомления прочитаны.",
+                      )
+                    }
+                    onOpenWorkItem={openWorkItem}
+                    onSetRead={(notificationId, read) =>
+                      execute({
+                        type: "SET_NOTIFICATION_READ",
+                        actorId: currentUser.id,
+                        notificationId,
+                        read,
+                      })
+                    }
+                  />
+                </Suspense>
+              </div>
             ) : section === "RESOURCES" ? (
               <ResourcePlanningView
                 canSchedule={canEdit}
@@ -1770,7 +1827,11 @@ export function App() {
           </>
         )}
 
-        <MobileBottomNav section={section} onNavigate={navigate} />
+        <MobileBottomNav
+          section={section}
+          unreadCount={unreadNotificationCount}
+          onNavigate={navigate}
+        />
       </main>
 
       {selectedView ? (
@@ -1802,6 +1863,7 @@ export function App() {
             )
           }
           canTrackTime={canTrackTime && selectedItemIsMutable}
+          canWatch={selectedItemIsMutable && currentUser.status === "ACTIVE"}
           comments={state.comments.filter(
             (comment) => comment.workItemId === selectedView.item.id,
           )}
@@ -1809,6 +1871,8 @@ export function App() {
           hierarchyAncestors={selectedHierarchyAncestors}
           hierarchyChildren={selectedHierarchyChildren}
           mode={effectiveTaskViewMode}
+          isWatching={selectedItemIsWatched}
+          watcherCount={selectedItemWatcherIds.length}
           onAddChild={
             canCreate && selectedItemIsMutable && defaultSelectedChildType
               ? () =>
@@ -1899,6 +1963,20 @@ export function App() {
             )
           }
           onToggleBucket={() => toggleBucket(selectedView.item.id)}
+          onToggleWatch={() =>
+            execute(
+              {
+                type: selectedItemIsWatched
+                  ? "UNWATCH_WORK_ITEM"
+                  : "WATCH_WORK_ITEM",
+                actorId: currentUser.id,
+                workItemId: selectedView.item.id,
+              },
+              selectedItemIsWatched
+                ? "Наблюдение за задачей отключено."
+                : "Вы наблюдаете за задачей.",
+            )
+          }
           onTransition={(transitionId) =>
             execute(
               {

@@ -112,4 +112,32 @@ describe("release navigation", () => {
     );
     expect(onNavigate).toHaveBeenCalledWith("RESOURCES");
   });
+
+  it("показывает счётчик и открывает входящие из sidebar", async () => {
+    const onNavigate = vi.fn();
+    const view = render(
+      <AppSidebar
+        currentRole="MANAGER"
+        currentUser={currentUser}
+        projects={state.projects.filter((candidate) => !candidate.archivedAt)}
+        section="DASHBOARD"
+        selectedProjectId={project.id}
+        unreadCount={3}
+        users={[{ role: "MANAGER", user: currentUser }]}
+        onNavigate={onNavigate}
+        onOpenDataManagement={vi.fn()}
+        onReset={vi.fn()}
+        onSelectProject={vi.fn()}
+        onSwitchUser={vi.fn()}
+      />,
+    );
+
+    const link = within(view.container).getByRole("link", { name: /Входящие/ });
+    expect(link).toHaveAttribute("href", "/inbox");
+    expect(
+      within(view.container).getByLabelText("3 непрочитанных уведомлений"),
+    ).toHaveTextContent("3");
+    await userEvent.click(link);
+    expect(onNavigate).toHaveBeenCalledWith("INBOX");
+  });
 });

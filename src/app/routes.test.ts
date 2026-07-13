@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   parseAppRoute,
   projectRoutePath,
+  sectionRoutePath,
   shouldHandleClientNavigation,
   workItemRoutePath,
 } from "./routes";
@@ -10,6 +11,7 @@ import {
 describe("app routes", () => {
   it("parses sections, project tabs and Jira-like work item routes", () => {
     expect(parseAppRoute("/resources")).toEqual({ section: "RESOURCES" });
+    expect(parseAppRoute("/inbox")).toEqual({ section: "INBOX" });
     expect(parseAppRoute("/projects/PM/timeline")).toEqual({
       section: "PROJECT",
       projectKey: "PM",
@@ -23,6 +25,7 @@ describe("app routes", () => {
   });
 
   it("serializes encoded stable links", () => {
+    expect(sectionRoutePath("INBOX")).toBe("/inbox");
     expect(projectRoutePath("INF PM", "WORKLOAD")).toBe(
       "/projects/INF%20PM/resources",
     );

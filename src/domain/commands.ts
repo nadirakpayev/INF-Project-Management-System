@@ -40,6 +40,8 @@ import {
   type CommentMention,
   type DomainState,
   type EntityId,
+  type Notification,
+  type NotificationKind,
   type PlanningBucket,
   type Project,
   type ProjectHealth,
@@ -300,12 +302,23 @@ export type DomainCommand =
       assigneeId: EntityId;
       startDate: string;
       dueDate: string;
-    };
+    }
+  | { type: "WATCH_WORK_ITEM"; actorId: EntityId; workItemId: EntityId }
+  | { type: "UNWATCH_WORK_ITEM"; actorId: EntityId; workItemId: EntityId }
+  | {
+      type: "SET_NOTIFICATION_READ";
+      actorId: EntityId;
+      notificationId: EntityId;
+      read: boolean;
+    }
+  | { type: "MARK_ALL_NOTIFICATIONS_READ"; actorId: EntityId };
 
 interface ResolvedContext {
   now: () => string;
   createId: (prefix: string) => string;
 }
+
+export const MAX_NOTIFICATIONS_PER_USER = 200;
 
 function resolveContext(context?: CommandExecutionContext): ResolvedContext {
   return {
@@ -369,6 +382,107 @@ function addActivity(
   return {
     ...state,
     activityEvents: [...state.activityEvents, activity],
+  };
+}
+
+interface PendingNotification {
+  userId: EntityId;
+  kind: NotificationKind;
+  sourceCommentId?: EntityId;
+}
+
+function isActiveWorkspaceMember(
+  state: DomainState,
+  userId: EntityId,
+  workspaceId: EntityId,
+): boolean {
+  return (
+    state.users.some(
+      (user) => user.id === userId && user.status === "ACTIVE",
+    ) &&
+    state.workspaceMembers.some(
+      (member) =>
+        member.userId === userId && member.workspaceId === workspaceId,
+    )
+  );
+}
+
+function retainLatestNotifications(
+  notifications: readonly Notification[],
+): Notification[] {
+  const notificationsByUser = new Map<
+    EntityId,
+    Array<{ notification: Notification; index: number }>
+  >();
+  notifications.forEach((notification, index) => {
+    const entries = notificationsByUser.get(notification.userId) ?? [];
+    entries.push({ notification, index });
+    notificationsByUser.set(notification.userId, entries);
+  });
+
+  const retainedIds = new Set(
+    [...notificationsByUser.values()].flatMap((entries) =>
+      entries
+        .sort((left, right) => {
+          const occurredAtDifference =
+            Date.parse(left.notification.occurredAt) -
+            Date.parse(right.notification.occurredAt);
+          return occurredAtDifference || left.index - right.index;
+        })
+        .slice(-MAX_NOTIFICATIONS_PER_USER)
+        .map(({ notification }) => notification.id),
+    ),
+  );
+  return notifications.filter((notification) => retainedIds.has(notification.id));
+}
+
+function addNotifications(
+  state: DomainState,
+  context: ResolvedContext,
+  workItem: WorkItem,
+  actorId: EntityId,
+  pending: readonly PendingNotification[],
+): DomainState {
+  const project = getProjectOrThrow(state, workItem.projectId);
+  const recipientIds = new Set<EntityId>();
+  const recipients = pending.filter((notification) => {
+    if (
+      notification.userId === actorId ||
+      recipientIds.has(notification.userId) ||
+      !isActiveWorkspaceMember(
+        state,
+        notification.userId,
+        project.workspaceId,
+      )
+    ) {
+      return false;
+    }
+    recipientIds.add(notification.userId);
+    return true;
+  });
+  if (recipients.length === 0) return state;
+
+  const occurredAt = context.now();
+  const created = recipients.map<Notification>((notification) => ({
+    id: context.createId("notification"),
+    createdAt: occurredAt,
+    updatedAt: occurredAt,
+    occurredAt,
+    userId: notification.userId,
+    actorId,
+    workItemId: workItem.id,
+    kind: notification.kind,
+    ...(notification.sourceCommentId
+      ? { sourceCommentId: notification.sourceCommentId }
+      : {}),
+  }));
+
+  return {
+    ...state,
+    notifications: retainLatestNotifications([
+      ...(state.notifications ?? []),
+      ...created,
+    ]),
   };
 }
 
@@ -1157,8 +1271,13 @@ function createWorkItem(
     workItems: [...state.workItems, item],
   };
   assertWorkItemPlacementValid(candidateState, item);
+  const notifiedState = item.assigneeId
+    ? addNotifications(candidateState, context, item, actorId, [
+        { userId: item.assigneeId, kind: "ASSIGNED" },
+      ])
+    : candidateState;
 
-  return addActivity(candidateState, context, {
+  return addActivity(notifiedState, context, {
     entityType: "WORK_ITEM",
     entityId: item.id,
     actorId,
@@ -1265,8 +1384,14 @@ function updateWorkItem(
     assertWorkItemPlacementValid(candidateState, child);
   }
   const afterEffectiveStageId = getEffectiveStageId(candidateState, candidate);
+  const notifiedState =
+    candidate.assigneeId && candidate.assigneeId !== current.assigneeId
+      ? addNotifications(candidateState, context, candidate, actorId, [
+          { userId: candidate.assigneeId, kind: "ASSIGNED" },
+        ])
+      : candidateState;
 
-  return addActivity(candidateState, context, {
+  return addActivity(notifiedState, context, {
     entityType: "WORK_ITEM",
     entityId: workItemId,
     actorId,
@@ -1557,13 +1682,24 @@ function transitionWorkItem(
     completedAt: targetStatus.category === "DONE" ? timestamp : undefined,
     updatedAt: timestamp,
   };
+  const candidateState: DomainState = {
+    ...state,
+    workItems: state.workItems.map((item) =>
+      item.id === workItemId ? updated : item,
+    ),
+  };
+  const notifiedState = addNotifications(
+    candidateState,
+    context,
+    updated,
+    actorId,
+    (updated.watcherIds ?? []).map((userId) => ({
+      userId,
+      kind: "WATCHED_STATUS" as const,
+    })),
+  );
   return addActivity(
-    {
-      ...state,
-      workItems: state.workItems.map((item) =>
-        item.id === workItemId ? updated : item,
-      ),
-    },
+    notifiedState,
     context,
     {
       entityType: "WORK_ITEM",
@@ -1658,8 +1794,38 @@ function addComment(
     ...(parentComment ? { parentCommentId: parentComment.id } : {}),
     ...(normalized.mentions ? { mentions: normalized.mentions } : {}),
   };
+  const notificationByUser = new Map<EntityId, NotificationKind>();
+  for (const mention of comment.mentions ?? []) {
+    notificationByUser.set(mention.userId, "MENTION");
+  }
+  if (
+    parentComment &&
+    !notificationByUser.has(parentComment.authorId)
+  ) {
+    notificationByUser.set(parentComment.authorId, "REPLY");
+  }
+  for (const watcherId of workItem.watcherIds ?? []) {
+    if (!notificationByUser.has(watcherId)) {
+      notificationByUser.set(watcherId, "WATCHED_COMMENT");
+    }
+  }
+  const candidateState: DomainState = {
+    ...state,
+    comments: [...state.comments, comment],
+  };
+  const notifiedState = addNotifications(
+    candidateState,
+    context,
+    workItem,
+    actorId,
+    [...notificationByUser].map(([userId, kind]) => ({
+      userId,
+      kind,
+      sourceCommentId: comment.id,
+    })),
+  );
   return addActivity(
-    { ...state, comments: [...state.comments, comment] },
+    notifiedState,
     context,
     {
       entityType: "WORK_ITEM",
@@ -2058,7 +2224,13 @@ function scheduleWorkItem(
     ),
   };
   assertWorkItemPlacementValid(candidateState, candidate);
-  return addActivity(candidateState, context, {
+  const notifiedState =
+    candidate.assigneeId !== current.assigneeId
+      ? addNotifications(candidateState, context, candidate, actorId, [
+          { userId: assigneeId, kind: "ASSIGNED" },
+        ])
+      : candidateState;
+  return addActivity(notifiedState, context, {
     entityType: "WORK_ITEM",
     entityId: workItemId,
     actorId,
@@ -2070,6 +2242,102 @@ function scheduleWorkItem(
     },
     after: { assigneeId, startDate: candidate.startDate, dueDate: candidate.dueDate },
   });
+}
+
+function setWorkItemWatching(
+  state: DomainState,
+  actorId: EntityId,
+  workItemId: EntityId,
+  watching: boolean,
+  context: ResolvedContext,
+): DomainState {
+  const current = getWorkItemOrThrow(state, workItemId);
+  const project = getProjectOrThrow(state, current.projectId);
+  assertPermission(state, actorId, "READ", project.workspaceId);
+  const watcherIds = current.watcherIds ?? [];
+  const isWatching = watcherIds.includes(actorId);
+  if (isWatching === watching) return state;
+
+  const nextWatcherIds = watching
+    ? [...watcherIds, actorId]
+    : watcherIds.filter((userId) => userId !== actorId);
+  const updated: WorkItem = {
+    ...current,
+    updatedAt: context.now(),
+    ...(nextWatcherIds.length > 0 ? { watcherIds: nextWatcherIds } : {}),
+  };
+  if (nextWatcherIds.length === 0) delete updated.watcherIds;
+  return {
+    ...state,
+    workItems: state.workItems.map((item) =>
+      item.id === workItemId ? updated : item,
+    ),
+  };
+}
+
+function setNotificationRead(
+  state: DomainState,
+  actorId: EntityId,
+  notificationId: EntityId,
+  read: boolean,
+  context: ResolvedContext,
+): DomainState {
+  const notification = (state.notifications ?? []).find(
+    (candidate) => candidate.id === notificationId,
+  );
+  if (!notification) {
+    throw new DomainError("NOT_FOUND", "Уведомление не найдено.", {
+      notificationId,
+    });
+  }
+  if (notification.userId !== actorId) {
+    throw new DomainError(
+      "FORBIDDEN",
+      "Можно изменять только собственные уведомления.",
+      { notificationId, actorId },
+    );
+  }
+  const workItem = getWorkItemOrThrow(state, notification.workItemId);
+  const project = getProjectOrThrow(state, workItem.projectId);
+  assertPermission(state, actorId, "READ", project.workspaceId);
+  if ((notification.readAt !== undefined) === read) return state;
+
+  const timestamp = context.now();
+  return {
+    ...state,
+    notifications: (state.notifications ?? []).map((candidate) => {
+      if (candidate.id !== notificationId) return candidate;
+      if (read) {
+        return { ...candidate, readAt: timestamp, updatedAt: timestamp };
+      }
+      const updated = { ...candidate, updatedAt: timestamp };
+      delete updated.readAt;
+      return updated;
+    }),
+  };
+}
+
+function markAllNotificationsRead(
+  state: DomainState,
+  actorId: EntityId,
+  context: ResolvedContext,
+): DomainState {
+  assertPermission(state, actorId, "READ");
+  if (!(state.notifications ?? []).some(
+    (notification) =>
+      notification.userId === actorId && notification.readAt === undefined,
+  )) {
+    return state;
+  }
+  const timestamp = context.now();
+  return {
+    ...state,
+    notifications: (state.notifications ?? []).map((notification) =>
+      notification.userId === actorId && notification.readAt === undefined
+        ? { ...notification, readAt: timestamp, updatedAt: timestamp }
+        : notification,
+    ),
+  };
 }
 
 export function applyDomainCommand(
@@ -2273,6 +2541,40 @@ export function applyDomainCommand(
         command.assigneeId,
         command.startDate,
         command.dueDate,
+        context,
+      );
+      break;
+    case "WATCH_WORK_ITEM":
+      nextState = setWorkItemWatching(
+        state,
+        command.actorId,
+        command.workItemId,
+        true,
+        context,
+      );
+      break;
+    case "UNWATCH_WORK_ITEM":
+      nextState = setWorkItemWatching(
+        state,
+        command.actorId,
+        command.workItemId,
+        false,
+        context,
+      );
+      break;
+    case "SET_NOTIFICATION_READ":
+      nextState = setNotificationRead(
+        state,
+        command.actorId,
+        command.notificationId,
+        command.read,
+        context,
+      );
+      break;
+    case "MARK_ALL_NOTIFICATIONS_READ":
+      nextState = markAllNotificationsRead(
+        state,
+        command.actorId,
         context,
       );
       break;

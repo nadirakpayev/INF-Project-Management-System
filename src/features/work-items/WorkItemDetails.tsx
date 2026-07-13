@@ -1,6 +1,8 @@
 import Archive from "lucide-react/dist/esm/icons/archive.mjs";
 import AtSign from "lucide-react/dist/esm/icons/at-sign.mjs";
 import ArrowLeftRight from "lucide-react/dist/esm/icons/arrow-left-right.mjs";
+import Bell from "lucide-react/dist/esm/icons/bell.mjs";
+import BellOff from "lucide-react/dist/esm/icons/bell-off.mjs";
 import CalendarDays from "lucide-react/dist/esm/icons/calendar-days.mjs";
 import CalendarRange from "lucide-react/dist/esm/icons/calendar-range.mjs";
 import Clock3 from "lucide-react/dist/esm/icons/clock-3.mjs";
@@ -109,10 +111,12 @@ interface WorkItemDetailsProps {
   canManageWorklogs: boolean;
   canMove: boolean;
   canTrackTime: boolean;
+  canWatch: boolean;
   comments: Comment[];
   currentUserId: EntityId;
   hierarchyAncestors: WorkItemView[];
   hierarchyChildren: WorkItemView[];
+  isWatching: boolean;
   mode: TaskViewMode;
   onAddChild?: () => void;
   panelAvailable: boolean;
@@ -132,6 +136,7 @@ interface WorkItemDetailsProps {
   onStartTimer: () => ActionResult;
   onStopTimer: (description?: string) => ActionResult;
   onToggleBucket: () => void;
+  onToggleWatch: () => void;
   onTransition: (transitionId: EntityId) => void;
   onUpdateWorklog: (worklogId: EntityId, input: UpdateWorklogInput) => ActionResult;
   projectItems: WorkItem[];
@@ -140,6 +145,7 @@ interface WorkItemDetailsProps {
   types: WorkItemType[];
   users: User[];
   view: WorkItemView;
+  watcherCount: number;
   worklogs: Worklog[];
 }
 
@@ -311,10 +317,12 @@ export function WorkItemDetails({
   canManageWorklogs,
   canMove,
   canTrackTime,
+  canWatch,
   comments,
   currentUserId,
   hierarchyAncestors,
   hierarchyChildren,
+  isWatching,
   mode,
   onAddChild,
   panelAvailable,
@@ -334,6 +342,7 @@ export function WorkItemDetails({
   onStartTimer,
   onStopTimer,
   onToggleBucket,
+  onToggleWatch,
   onTransition,
   onUpdateWorklog,
   projectItems,
@@ -342,6 +351,7 @@ export function WorkItemDetails({
   types,
   users,
   view,
+  watcherCount,
   worklogs,
 }: WorkItemDetailsProps) {
   const titleId = useId();
@@ -827,6 +837,32 @@ export function WorkItemDetails({
         </div>
 
         <div className="task-detail-header__actions">
+          <Button
+            aria-label={`${
+              isWatching ? "Перестать наблюдать" : "Наблюдать"
+            } за задачей. Наблюдателей: ${watcherCount}`}
+            aria-pressed={isWatching}
+            className="task-watch-button"
+            disabled={!canWatch}
+            size="sm"
+            title={
+              canWatch
+                ? isWatching
+                  ? "Перестать наблюдать за задачей"
+                  : "Наблюдать за задачей"
+                : "Наблюдение за задачей недоступно"
+            }
+            variant={isWatching ? "secondary" : "ghost"}
+            onClick={onToggleWatch}
+          >
+            {isWatching ? (
+              <BellOff size={15} aria-hidden="true" />
+            ) : (
+              <Bell size={15} aria-hidden="true" />
+            )}
+            <span>{isWatching ? "Вы наблюдаете" : "Наблюдать"}</span>
+            <Badge tone={isWatching ? "accent" : "neutral"}>{watcherCount}</Badge>
+          </Button>
           <a
             aria-label="Открыть задачу в новой вкладке"
             className="ui-icon-button ui-icon-button--ghost ui-icon-button--sm"

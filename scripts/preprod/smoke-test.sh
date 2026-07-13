@@ -23,6 +23,7 @@ assert_response_contains() {
 assert_response_contains /healthz "ok"
 assert_response_contains / '<div id="root"></div>'
 assert_response_contains /overview '<div id="root"></div>'
+assert_response_contains /inbox '<div id="root"></div>'
 assert_response_contains /projects/SMOKE/board '<div id="root"></div>'
 assert_response_contains '/browse/SMOKE-1?view=panel' '<div id="root"></div>'
 assert_response_contains /api/health/live '"status":"live"'

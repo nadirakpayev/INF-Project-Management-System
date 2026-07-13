@@ -33,6 +33,10 @@ const COMMAND_TYPES = [
   "STOP_TIMER",
   "DISCARD_TIMER",
   "SCHEDULE_WORK_ITEM",
+  "WATCH_WORK_ITEM",
+  "UNWATCH_WORK_ITEM",
+  "SET_NOTIFICATION_READ",
+  "MARK_ALL_NOTIFICATIONS_READ",
 ] as const;
 
 type RemoteCommandType = (typeof COMMAND_TYPES)[number];
@@ -146,6 +150,14 @@ function requireInteger(
     throw new ApiInputError(`${path}.${key} должен быть не меньше ${minimum}.`);
   }
   return result;
+}
+
+function requireBoolean(object: JsonObject, key: string, path: string): boolean {
+  const value = object[key];
+  if (typeof value !== "boolean") {
+    throw new ApiInputError(`${path}.${key} должен быть логическим значением.`);
+  }
+  return value;
 }
 
 function optionalInteger(
@@ -672,6 +684,22 @@ function validateCommand(value: unknown, index: number): { command: DomainComman
       requireString(command, "dueDate", path);
       break;
     }
+    case "WATCH_WORK_ITEM":
+    case "UNWATCH_WORK_ITEM": {
+      actorId = validateActorCommand(command, path, ["workItemId"]);
+      requireId(command, "workItemId", path);
+      break;
+    }
+    case "SET_NOTIFICATION_READ": {
+      actorId = validateActorCommand(command, path, ["notificationId", "read"]);
+      requireId(command, "notificationId", path);
+      requireBoolean(command, "read", path);
+      break;
+    }
+    case "MARK_ALL_NOTIFICATIONS_READ": {
+      actorId = validateActorCommand(command, path, []);
+      break;
+    }
   }
 
   return { command: command as DomainCommand, actorId };
@@ -738,6 +766,9 @@ export function validateReplacementBody(body: unknown): DomainState {
     if (!Array.isArray(state[key])) {
       throw new ApiInputError(`body.state.${key} должен быть массивом.`);
     }
+  }
+  if (state.notifications !== undefined && !Array.isArray(state.notifications)) {
+    throw new ApiInputError("body.state.notifications должен быть массивом.");
   }
   assertSafeJsonObject(state, "body.state");
   return JSON.parse(JSON.stringify(state)) as DomainState;

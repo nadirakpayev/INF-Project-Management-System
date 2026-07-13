@@ -24,8 +24,11 @@ afterEach(cleanup);
 
 interface HarnessProps {
   canEdit?: boolean;
+  canWatch?: boolean;
   comments?: Comment[];
   initialMode?: TaskViewMode;
+  initialWatcherCount?: number;
+  initialWatching?: boolean;
   itemView?: WorkItemView;
   onAddComment?: (input: AddCommentInput) => ActionResult;
   onDismiss?: () => void;
@@ -33,12 +36,16 @@ interface HarnessProps {
   onLogWork?: (input: LogWorkInput) => boolean;
   onSave?: (updates: WorkItemUpdateInput) => ActionResult;
   onStartTimer?: () => boolean;
+  onToggleWatch?: () => void;
 }
 
 function Harness({
   canEdit = true,
+  canWatch = true,
   comments = state.comments.filter((comment) => comment.workItemId === item.id),
   initialMode = "PANEL",
+  initialWatcherCount = 2,
+  initialWatching = false,
   itemView = view,
   onAddComment = vi.fn(() => true),
   onDismiss = vi.fn(),
@@ -46,8 +53,11 @@ function Harness({
   onLogWork = vi.fn(() => true),
   onSave = vi.fn(() => true),
   onStartTimer = vi.fn(() => true),
+  onToggleWatch = vi.fn(),
 }: HarnessProps) {
   const [mode, setMode] = useState<TaskViewMode>(initialMode);
+  const [isWatching, setIsWatching] = useState(initialWatching);
+  const [watcherCount, setWatcherCount] = useState(initialWatcherCount);
 
   return (
     <WorkItemDetails
@@ -60,10 +70,12 @@ function Harness({
       canManageWorklogs={canEdit}
       canMove={canEdit}
       canTrackTime={canEdit}
+      canWatch={canWatch}
       comments={comments}
       currentUserId={state.currentUserId}
       hierarchyAncestors={[]}
       hierarchyChildren={[]}
+      isWatching={isWatching}
       mode={mode}
       panelAvailable
       panelWidth={520}
@@ -92,14 +104,68 @@ function Harness({
       onStartTimer={onStartTimer}
       onStopTimer={vi.fn(() => true)}
       onToggleBucket={vi.fn()}
+      onToggleWatch={() => {
+        onToggleWatch();
+        setWatcherCount((current) =>
+          Math.max(0, current + (isWatching ? -1 : 1)),
+        );
+        setIsWatching((current) => !current);
+      }}
       onTransition={vi.fn()}
       onUpdateWorklog={vi.fn(() => true)}
+      watcherCount={watcherCount}
       worklogs={state.worklogs}
     />
   );
 }
 
 describe("work item details release 0.4", () => {
+  it("переключает наблюдение и показывает актуальное число наблюдателей", async () => {
+    const user = userEvent.setup();
+    const onToggleWatch = vi.fn();
+    render(
+      <Harness
+        initialWatcherCount={2}
+        initialWatching={false}
+        onToggleWatch={onToggleWatch}
+      />,
+    );
+
+    const watchButton = screen.getByRole("button", {
+      name: "Наблюдать за задачей. Наблюдателей: 2",
+    });
+    expect(watchButton).toHaveAttribute("aria-pressed", "false");
+    await user.click(watchButton);
+
+    expect(onToggleWatch).toHaveBeenCalledOnce();
+    const unwatchButton = screen.getByRole("button", {
+      name: "Перестать наблюдать за задачей. Наблюдателей: 3",
+    });
+    expect(unwatchButton).toHaveAttribute("aria-pressed", "true");
+    expect(unwatchButton).toHaveTextContent("Вы наблюдаете");
+
+    await user.click(unwatchButton);
+    expect(onToggleWatch).toHaveBeenCalledTimes(2);
+    expect(
+      screen.getByRole("button", {
+        name: "Наблюдать за задачей. Наблюдателей: 2",
+      }),
+    ).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("не позволяет менять наблюдение без доступного действия", async () => {
+    const user = userEvent.setup();
+    const onToggleWatch = vi.fn();
+    render(<Harness canWatch={false} onToggleWatch={onToggleWatch} />);
+
+    const watchButton = screen.getByRole("button", {
+      name: "Наблюдать за задачей. Наблюдателей: 2",
+    });
+    expect(watchButton).toBeDisabled();
+    await user.click(watchButton);
+    expect(onToggleWatch).not.toHaveBeenCalled();
+  });
+
   it("сохраняет черновик полей и комментария при panel → dialog → panel", async () => {
     const user = userEvent.setup();
     const onDismiss = vi.fn();

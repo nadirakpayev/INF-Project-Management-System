@@ -15,6 +15,7 @@ export interface AppRoute {
 const SECTION_PATHS: Record<Exclude<AppSection, "PROJECT">, string> = {
   ALL_TASKS: "/tasks",
   DASHBOARD: "/overview",
+  INBOX: "/inbox",
   MY_WORK: "/my-work",
   PROJECTS: "/projects",
   RESOURCES: "/resources",

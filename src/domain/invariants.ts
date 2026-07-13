@@ -17,7 +17,11 @@ import type {
   User,
   WorkItem,
 } from "./types";
-import { USER_STATUSES, WORKSPACE_ROLES } from "./types";
+import {
+  NOTIFICATION_KINDS,
+  USER_STATUSES,
+  WORKSPACE_ROLES,
+} from "./types";
 
 export const MAX_CAPACITY_MINUTES_PER_DAY = 24 * 60;
 
@@ -391,6 +395,23 @@ export function assertWorkItemPlacementValid(
       .filter((member) => member.workspaceId === project.workspaceId)
       .map((member) => member.userId),
   );
+  if (
+    item.watcherIds !== undefined &&
+    (!Array.isArray(item.watcherIds) ||
+      new Set(item.watcherIds).size !== item.watcherIds.length ||
+      item.watcherIds.some(
+        (userId) =>
+          typeof userId !== "string" ||
+          !userId.trim() ||
+          !participantIds.has(userId),
+      ))
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Наблюдатели задачи содержат недоступные или повторяющиеся ссылки.",
+      { workItemId: item.id },
+    );
+  }
   if (!participantIds.has(item.reporterId)) {
     throw new DomainError(
       "INVALID_INPUT",
@@ -529,6 +550,13 @@ export function assertDomainStateIntegrity(state: DomainState): void {
       "В локальных данных отсутствуют проекты.",
     );
   }
+  if (state.notifications !== undefined && !Array.isArray(state.notifications)) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Коллекция уведомлений имеет некорректный формат.",
+    );
+  }
+  const notifications = state.notifications ?? [];
 
   const collections: Array<{ name: string; ids: EntityId[] }> = [
     { name: "workspaces", ids: state.workspaces.map((item) => item.id) },
@@ -567,6 +595,7 @@ export function assertDomainStateIntegrity(state: DomainState): void {
       name: "activityEvents",
       ids: state.activityEvents.map((item) => item.id),
     },
+    { name: "notifications", ids: notifications.map((item) => item.id) },
   ];
   for (const collection of collections) {
     if (new Set(collection.ids).size !== collection.ids.length) {
@@ -716,6 +745,76 @@ export function assertDomainStateIntegrity(state: DomainState): void {
       }
     }
     assertStoredCommentMentionsValid(state, comment);
+  }
+  const notificationCountByUser = new Map<EntityId, number>();
+  for (const notification of notifications) {
+    const workItem = getWorkItemOrThrow(state, notification.workItemId);
+    const project = getProjectOrThrow(state, workItem.projectId);
+    const recipient = state.users.find(
+      (user) => user.id === notification.userId,
+    );
+    const actor = state.users.find((user) => user.id === notification.actorId);
+    const recipientMembership = state.workspaceMembers.some(
+      (member) =>
+        member.workspaceId === project.workspaceId &&
+        member.userId === notification.userId,
+    );
+    const actorMembership = state.workspaceMembers.some(
+      (member) =>
+        member.workspaceId === project.workspaceId &&
+        member.userId === notification.actorId,
+    );
+    if (!recipient || !actor || !recipientMembership || !actorMembership) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Уведомление ссылается на недоступного участника задачи.",
+        { notificationId: notification.id },
+      );
+    }
+    if (!NOTIFICATION_KINDS.includes(notification.kind)) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Тип уведомления не поддерживается.",
+        { notificationId: notification.id, kind: notification.kind },
+      );
+    }
+    if (
+      Number.isNaN(Date.parse(notification.createdAt)) ||
+      Number.isNaN(Date.parse(notification.updatedAt)) ||
+      Number.isNaN(Date.parse(notification.occurredAt)) ||
+      (notification.readAt !== undefined &&
+        Number.isNaN(Date.parse(notification.readAt)))
+    ) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Уведомление содержит некорректную дату.",
+        { notificationId: notification.id },
+      );
+    }
+    if (notification.sourceCommentId) {
+      const sourceComment = state.comments.find(
+        (comment) => comment.id === notification.sourceCommentId,
+      );
+      if (!sourceComment || sourceComment.workItemId !== notification.workItemId) {
+        throw new DomainError(
+          "CORRUPTED_STATE",
+          "Источник уведомления не принадлежит указанной задаче.",
+          {
+            notificationId: notification.id,
+            sourceCommentId: notification.sourceCommentId,
+          },
+        );
+      }
+    }
+    const nextCount = (notificationCountByUser.get(notification.userId) ?? 0) + 1;
+    if (nextCount > 200) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Для пользователя сохранено больше 200 уведомлений.",
+        { userId: notification.userId },
+      );
+    }
+    notificationCountByUser.set(notification.userId, nextCount);
   }
   for (const worklog of state.worklogs) {
     const workItem = getWorkItemOrThrow(state, worklog.workItemId);

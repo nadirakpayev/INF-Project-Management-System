@@ -713,3 +713,413 @@ describe("workflow, planning bucket and activity", () => {
     );
   });
 });
+
+describe("watchers and notifications", () => {
+  it("принимает существующую schema v2 без новых optional-полей", () => {
+    const state = seed();
+    expect(state.notifications).toBeUndefined();
+    expect(state.workItems.every((item) => item.watcherIds === undefined)).toBe(true);
+    expect(() => assertDomainStateIntegrity(state)).not.toThrow();
+  });
+
+  it("разрешает Viewer подписаться только от собственного имени", () => {
+    const watched = applyDomainCommand(
+      seed(),
+      {
+        type: "WATCH_WORK_ITEM",
+        actorId: SEED_IDS.users.olga,
+        workItemId: "work-item-pm-2",
+      },
+      context(),
+    );
+    expect(getWorkItemOrThrow(watched, "work-item-pm-2").watcherIds).toEqual([
+      SEED_IDS.users.olga,
+    ]);
+
+    const idempotent = applyDomainCommand(
+      watched,
+      {
+        type: "WATCH_WORK_ITEM",
+        actorId: SEED_IDS.users.olga,
+        workItemId: "work-item-pm-2",
+      },
+      context(),
+    );
+    expect(idempotent).toBe(watched);
+
+    const unwatched = applyDomainCommand(
+      watched,
+      {
+        type: "UNWATCH_WORK_ITEM",
+        actorId: SEED_IDS.users.olga,
+        workItemId: "work-item-pm-2",
+      },
+      context(),
+    );
+    expect(getWorkItemOrThrow(unwatched, "work-item-pm-2").watcherIds).toBeUndefined();
+
+    const inactive = seed();
+    inactive.users = inactive.users.map((user) =>
+      user.id === SEED_IDS.users.olga
+        ? { ...user, status: "INACTIVE" as const }
+        : user,
+    );
+    expectDomainCode(
+      () =>
+        applyDomainCommand(inactive, {
+          type: "WATCH_WORK_ITEM",
+          actorId: SEED_IDS.users.olga,
+          workItemId: "work-item-pm-2",
+        }),
+      "FORBIDDEN",
+    );
+  });
+
+  it("создаёт не больше одного comment notification на получателя с приоритетом mention", () => {
+    const base = seed();
+    base.workItems = base.workItems.map((item) =>
+      item.id === "work-item-pm-2"
+        ? {
+            ...item,
+            watcherIds: [
+              SEED_IDS.users.alina,
+              SEED_IDS.users.alexey,
+              SEED_IDS.users.daniyar,
+              SEED_IDS.users.maria,
+            ],
+          }
+        : item,
+    );
+    const daniyar = base.users.find((user) => user.id === SEED_IDS.users.daniyar)!;
+    const alexey = base.users.find((user) => user.id === SEED_IDS.users.alexey)!;
+    const daniyarToken = `@${daniyar.displayName}`;
+    const alexeyToken = `@${alexey.displayName}`;
+    const body = `${daniyarToken}, проверьте вместе с ${alexeyToken}`;
+
+    const next = applyDomainCommand(
+      base,
+      {
+        type: "ADD_COMMENT",
+        actorId: SEED_IDS.users.alina,
+        workItemId: "work-item-pm-2",
+        body,
+        commentId: "comment-notification-priority",
+        parentCommentId: "comment-pm-2",
+        mentions: [
+          {
+            userId: daniyar.id,
+            start: body.indexOf(daniyarToken),
+            end: body.indexOf(daniyarToken) + daniyarToken.length,
+          },
+          {
+            userId: alexey.id,
+            start: body.indexOf(alexeyToken),
+            end: body.indexOf(alexeyToken) + alexeyToken.length,
+          },
+        ],
+      },
+      context(),
+    );
+
+    expect(next.notifications).toHaveLength(3);
+    expect(next.notifications).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          userId: SEED_IDS.users.daniyar,
+          kind: "MENTION",
+          sourceCommentId: "comment-notification-priority",
+        }),
+        expect.objectContaining({
+          userId: SEED_IDS.users.alexey,
+          kind: "MENTION",
+        }),
+        expect.objectContaining({
+          userId: SEED_IDS.users.maria,
+          kind: "WATCHED_COMMENT",
+        }),
+      ]),
+    );
+    expect(
+      next.notifications?.some(
+        (notification) => notification.userId === SEED_IDS.users.alina,
+      ),
+    ).toBe(false);
+  });
+
+  it("использует reply выше watcher и пропускает inactive recipients", () => {
+    const base = seed();
+    base.workItems = base.workItems.map((item) =>
+      item.id === "work-item-pm-2"
+        ? {
+            ...item,
+            watcherIds: [SEED_IDS.users.daniyar, SEED_IDS.users.maria],
+          }
+        : item,
+    );
+    base.users = base.users.map((user) =>
+      user.id === SEED_IDS.users.maria
+        ? { ...user, status: "INACTIVE" as const }
+        : user,
+    );
+
+    const next = applyDomainCommand(
+      base,
+      {
+        type: "ADD_COMMENT",
+        actorId: SEED_IDS.users.alina,
+        workItemId: "work-item-pm-2",
+        body: "Ответ без упоминания",
+        commentId: "comment-reply-notification",
+        parentCommentId: "comment-pm-2",
+      },
+      context(),
+    );
+    expect(next.notifications).toEqual([
+      expect.objectContaining({
+        userId: SEED_IDS.users.daniyar,
+        kind: "REPLY",
+      }),
+    ]);
+  });
+
+  it("уведомляет только нового исполнителя при create, update и schedule", () => {
+    const ctx = context();
+    let state = applyDomainCommand(
+      seed(),
+      {
+        type: "CREATE_WORK_ITEM",
+        actorId: SEED_IDS.users.alina,
+        input: {
+          id: "work-item-assignment-created",
+          projectId: SEED_IDS.projects.pmSystem,
+          title: "Проверить уведомления",
+          assigneeId: SEED_IDS.users.maria,
+        },
+      },
+      ctx,
+    );
+    expect(state.notifications?.at(-1)).toMatchObject({
+      userId: SEED_IDS.users.maria,
+      workItemId: "work-item-assignment-created",
+      kind: "ASSIGNED",
+    });
+
+    state = applyDomainCommand(
+      state,
+      {
+        type: "UPDATE_WORK_ITEM",
+        actorId: SEED_IDS.users.alina,
+        workItemId: "work-item-pm-2",
+        input: { assigneeId: SEED_IDS.users.maria },
+      },
+      ctx,
+    );
+    expect(state.notifications?.at(-1)).toMatchObject({
+      userId: SEED_IDS.users.maria,
+      workItemId: "work-item-pm-2",
+      kind: "ASSIGNED",
+    });
+
+    state = applyDomainCommand(
+      state,
+      {
+        type: "SCHEDULE_WORK_ITEM",
+        actorId: SEED_IDS.users.alina,
+        workItemId: "work-item-pm-3",
+        assigneeId: SEED_IDS.users.maria,
+        startDate: "2026-07-15",
+        dueDate: "2026-07-16",
+      },
+      ctx,
+    );
+    expect(state.notifications?.at(-1)).toMatchObject({
+      userId: SEED_IDS.users.maria,
+      workItemId: "work-item-pm-3",
+      kind: "ASSIGNED",
+    });
+
+    const beforeSelfAssignmentCount = state.notifications?.length;
+    state = applyDomainCommand(
+      state,
+      {
+        type: "UPDATE_WORK_ITEM",
+        actorId: SEED_IDS.users.alina,
+        workItemId: "work-item-pm-3",
+        input: { assigneeId: SEED_IDS.users.alina },
+      },
+      ctx,
+    );
+    expect(state.notifications).toHaveLength(beforeSelfAssignmentCount ?? 0);
+  });
+
+  it("уведомляет watchers о переходе статуса, кроме actor", () => {
+    const base = seed();
+    base.workItems = base.workItems.map((item) =>
+      item.id === "work-item-pm-3"
+        ? {
+            ...item,
+            watcherIds: [SEED_IDS.users.daniyar, SEED_IDS.users.olga],
+          }
+        : item,
+    );
+    const next = applyDomainCommand(
+      base,
+      {
+        type: "TRANSITION_WORK_ITEM",
+        actorId: SEED_IDS.users.daniyar,
+        workItemId: "work-item-pm-3",
+        transitionId: SEED_IDS.transitions.sendToReview,
+      },
+      context(),
+    );
+    expect(next.notifications).toEqual([
+      expect.objectContaining({
+        userId: SEED_IDS.users.olga,
+        kind: "WATCHED_STATUS",
+      }),
+    ]);
+  });
+
+  it("позволяет Viewer читать и возвращать в непрочитанное только свои уведомления", () => {
+    const base = seed();
+    base.notifications = [
+      {
+        id: "notification-olga",
+        createdAt: fixedNow,
+        updatedAt: fixedNow,
+        occurredAt: fixedNow,
+        userId: SEED_IDS.users.olga,
+        actorId: SEED_IDS.users.alina,
+        workItemId: "work-item-pm-2",
+        kind: "ASSIGNED",
+      },
+      {
+        id: "notification-maria",
+        createdAt: fixedNow,
+        updatedAt: fixedNow,
+        occurredAt: fixedNow,
+        userId: SEED_IDS.users.maria,
+        actorId: SEED_IDS.users.alina,
+        workItemId: "work-item-pm-2",
+        kind: "ASSIGNED",
+      },
+    ];
+    const read = applyDomainCommand(
+      base,
+      {
+        type: "SET_NOTIFICATION_READ",
+        actorId: SEED_IDS.users.olga,
+        notificationId: "notification-olga",
+        read: true,
+      },
+      context(),
+    );
+    expect(read.notifications?.[0].readAt).toBe(fixedNow);
+    expect(read.notifications?.[1].readAt).toBeUndefined();
+
+    const unread = applyDomainCommand(
+      read,
+      {
+        type: "SET_NOTIFICATION_READ",
+        actorId: SEED_IDS.users.olga,
+        notificationId: "notification-olga",
+        read: false,
+      },
+      context(),
+    );
+    expect(unread.notifications?.[0].readAt).toBeUndefined();
+
+    expectDomainCode(
+      () =>
+        applyDomainCommand(base, {
+          type: "SET_NOTIFICATION_READ",
+          actorId: SEED_IDS.users.olga,
+          notificationId: "notification-maria",
+          read: true,
+        }),
+      "FORBIDDEN",
+    );
+
+    const allRead = applyDomainCommand(
+      base,
+      {
+        type: "MARK_ALL_NOTIFICATIONS_READ",
+        actorId: SEED_IDS.users.olga,
+      },
+      context(),
+    );
+    expect(allRead.notifications?.[0].readAt).toBe(fixedNow);
+    expect(allRead.notifications?.[1].readAt).toBeUndefined();
+  });
+
+  it("удерживает не больше 200 последних уведомлений на пользователя", () => {
+    const base = seed();
+    base.notifications = Array.from({ length: 200 }, (_, index) => ({
+      id: `notification-retained-${index}`,
+      createdAt:
+        index === 199 ? "2026-07-01T09:00:00.000Z" : fixedNow,
+      updatedAt:
+        index === 199 ? "2026-07-01T09:00:00.000Z" : fixedNow,
+      occurredAt:
+        index === 199 ? "2026-07-01T09:00:00.000Z" : fixedNow,
+      userId: SEED_IDS.users.maria,
+      actorId: SEED_IDS.users.alina,
+      workItemId: "work-item-pm-2",
+      kind: "ASSIGNED" as const,
+    }));
+    const next = applyDomainCommand(
+      base,
+      {
+        type: "UPDATE_WORK_ITEM",
+        actorId: SEED_IDS.users.alina,
+        workItemId: "work-item-pm-2",
+        input: { assigneeId: SEED_IDS.users.maria },
+      },
+      context(),
+    );
+    expect(next.notifications).toHaveLength(200);
+    expect(
+      next.notifications?.some(
+        (notification) => notification.id === "notification-retained-199",
+      ),
+    ).toBe(false);
+    expect(
+      next.notifications?.some(
+        (notification) => notification.id === "notification-retained-0",
+      ),
+    ).toBe(true);
+    expect(next.notifications?.at(-1)?.kind).toBe("ASSIGNED");
+  });
+
+  it("отклоняет повреждённых watchers и notifications", () => {
+    const badWatchers = seed();
+    badWatchers.workItems = badWatchers.workItems.map((item) =>
+      item.id === "work-item-pm-2"
+        ? { ...item, watcherIds: [SEED_IDS.users.olga, SEED_IDS.users.olga] }
+        : item,
+    );
+    expectDomainCode(
+      () => assertDomainStateIntegrity(badWatchers),
+      "CORRUPTED_STATE",
+    );
+
+    const badNotification = seed();
+    badNotification.notifications = [
+      {
+        id: "notification-bad-source",
+        createdAt: fixedNow,
+        updatedAt: fixedNow,
+        occurredAt: fixedNow,
+        userId: SEED_IDS.users.olga,
+        actorId: SEED_IDS.users.alina,
+        workItemId: "work-item-pm-2",
+        kind: "MENTION",
+        sourceCommentId: "comment-portal-2",
+      },
+    ];
+    expectDomainCode(
+      () => assertDomainStateIntegrity(badNotification),
+      "CORRUPTED_STATE",
+    );
+  });
+});

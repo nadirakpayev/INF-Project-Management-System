@@ -1,3 +1,4 @@
+import Bell from "lucide-react/dist/esm/icons/bell.mjs";
 import Folder from "lucide-react/dist/esm/icons/folder.mjs";
 import FolderKanban from "lucide-react/dist/esm/icons/folder-kanban.mjs";
 import ListTodo from "lucide-react/dist/esm/icons/list-todo.mjs";
@@ -49,6 +50,7 @@ interface AppSidebarProps {
   projects: Project[];
   section: AppSection;
   selectedProjectId: EntityId;
+  unreadCount?: number;
   users: Array<{ role: WorkspaceRole; user: User }>;
 }
 
@@ -72,6 +74,7 @@ export function AppSidebar({
   projects,
   section,
   selectedProjectId,
+  unreadCount = 0,
   users,
 }: AppSidebarProps) {
   return (
@@ -119,6 +122,28 @@ export function AppSidebar({
         >
           <SquareCheckBig size={18} strokeWidth={1.8} />
           <span>Моя работа</span>
+        </a>
+        <a
+          className="sidebar-nav__item"
+          data-active={section === "INBOX"}
+          aria-current={section === "INBOX" ? "page" : undefined}
+          href={sectionRoutePath("INBOX")}
+          onClick={(event) =>
+            handleRouteClick(event, () => onNavigate("INBOX"))
+          }
+        >
+          <Bell size={18} strokeWidth={1.8} />
+          <span className="sidebar-nav__label">
+            <span>Входящие</span>
+            {unreadCount > 0 ? (
+              <span
+                className="navigation-unread-badge"
+                aria-label={`${unreadCount} непрочитанных уведомлений`}
+              >
+                {unreadCount > 99 ? "99+" : unreadCount}
+              </span>
+            ) : null}
+          </span>
         </a>
         <a
           className="sidebar-nav__item"
@@ -287,11 +312,13 @@ export function MobileTopBar({
 interface MobileBottomNavProps {
   onNavigate: (section: AppSection) => void;
   section: AppSection;
+  unreadCount?: number;
 }
 
 export function MobileBottomNav({
   onNavigate,
   section,
+  unreadCount = 0,
 }: MobileBottomNavProps) {
   return (
     <nav className="mobile-bottom-nav" aria-label="Мобильная навигация">
@@ -331,15 +358,25 @@ export function MobileBottomNav({
         <span>Проекты</span>
       </a>
       <a
-        href={sectionRoutePath("RESOURCES")}
-        data-active={section === "RESOURCES"}
-        aria-current={section === "RESOURCES" ? "page" : undefined}
+        href={sectionRoutePath("INBOX")}
+        data-active={section === "INBOX"}
+        aria-current={section === "INBOX" ? "page" : undefined}
         onClick={(event) =>
-          handleRouteClick(event, () => onNavigate("RESOURCES"))
+          handleRouteClick(event, () => onNavigate("INBOX"))
         }
       >
-        <UsersRound size={21} />
-        <span>Ресурсы</span>
+        <span className="mobile-nav-icon">
+          <Bell size={21} />
+          {unreadCount > 0 ? (
+            <span
+              className="navigation-unread-badge navigation-unread-badge--mobile"
+              aria-label={`${unreadCount} непрочитанных уведомлений`}
+            >
+              {unreadCount > 9 ? "9+" : unreadCount}
+            </span>
+          ) : null}
+        </span>
+        <span>Входящие</span>
       </a>
       <a
         href={sectionRoutePath("ALL_TASKS")}

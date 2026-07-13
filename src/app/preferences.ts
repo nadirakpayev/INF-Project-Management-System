@@ -13,6 +13,7 @@ export const DEFAULT_TASK_PANEL_WIDTH = 520;
 export const APP_SECTIONS = [
   "DASHBOARD",
   "MY_WORK",
+  "INBOX",
   "PROJECTS",
   "RESOURCES",
   "ALL_TASKS",
