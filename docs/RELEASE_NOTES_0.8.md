@@ -2,7 +2,7 @@
 
 Дата: 2026-07-13
 
-Развёрнутый тег: `v0.8.0-preprod.3`.
+Развёрнутый тег: `v0.8.0-preprod.4`.
 
 ## Результат
 
@@ -26,6 +26,9 @@
 - Docker Compose для `web`, `api`, `db`, health checks и локальная ротация stdout/stderr;
 - хостовый Nginx на порту 80 с allowlist частных офисных/VPN-диапазонов, контейнерный web только на `127.0.0.1:8080`;
 - повторяемые bootstrap/deploy/rollback/smoke-test scripts с автоматическим восстановлением предыдущего состояния;
+- `inf-project-preprod.service` для штатного `start/stop/restart/status`, автозапуска после reboot и ожидания полной готовности Compose-стека;
+- стабильный service wrapper, который запускает только images подтверждённого SHA без build/pull, и общий lifecycle lock для deploy/rollback/systemd;
+- стабильные `/usr/local/sbin/inf-project-preprod-deploy` и `inf-project-preprod-rollback`, сохраняющие управляемость после отката application release и переключающиеся на совместимую candidate deploy-реализацию при infrastructure upgrade;
 - disk preflight и контролируемая очистка устаревших images/worktrees без удаления PostgreSQL volume;
 - официальный `mirror.gcr.io` pull-through cache для устойчивой загрузки Docker Hub images из офисной сети;
 - импорт и сброс общих данных выключены (`ALLOW_SHARED_STATE_REPLACE=false`).
@@ -61,6 +64,7 @@
 - изменение из одного браузера появляется во втором;
 - конкурирующие изменения не приводят к lost update;
 - таймеры и worklogs сохраняются после reload и restart;
+- systemd unit включён, активен и успешно проходит `stop/start/restart` без изменения общего состояния;
 - `/healthz`, `/api/health/live`, `/api/health/ready`, `/api/state` отвечают успешно;
 - порты API и контейнерного PostgreSQL не доступны из LAN;
 - импорт и сброс общего состояния недоступны.

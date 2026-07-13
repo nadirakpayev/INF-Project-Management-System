@@ -40,7 +40,14 @@ if (( ${#conflicts[@]} > 0 )); then
 fi
 
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl git nginx openssl python3-minimal
+DEBIAN_FRONTEND=noninteractive apt-get install -y \
+  ca-certificates \
+  curl \
+  git \
+  nginx \
+  openssl \
+  python3-minimal \
+  util-linux
 
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc

@@ -52,8 +52,11 @@ exit
 После публикации точного тега релиза:
 
 ```bash
-git clone https://github.com/nadirakpayev/INF-Project-Management-System.git /tmp/inf-project-release
-/tmp/inf-project-release/scripts/preprod/deploy.sh v0.8.0-preprod.3
+git clone --branch v0.8.0-preprod.4 --single-branch \
+  https://github.com/nadirakpayev/INF-Project-Management-System.git \
+  /tmp/inf-project-release
+/tmp/inf-project-release/scripts/preprod/deploy.sh v0.8.0-preprod.4
+sudo /opt/inf-project/current/scripts/preprod/install-service.sh
 ```
 
 Deploy:
@@ -65,7 +68,23 @@ Deploy:
 5. включает host Nginx-конфигурацию;
 6. выполняет smoke tests с ограниченными повторами на время переключения Nginx workers;
 7. при любой ошибке после переключения восстанавливает предыдущие контейнеры и Nginx, а при первом неуспешном deploy останавливает новые контейнеры без удаления volume;
-8. только после успешной проверки записывает `current-sha` и `previous-sha` и очищает устаревшие release-артефакты.
+8. только после успешной проверки обновляет `current-sha`, `previous-sha` и ссылку `current` отдельными атомарными заменами, затем очищает устаревшие release-артефакты. `current-sha` остаётся главным источником истины.
+
+Installer транзакционно создаёт стабильные root-owned команды в `/usr/local/sbin`, устанавливает `inf-project-preprod.service`, проверяет unit через `systemd-analyze verify` и включает его в `multi-user.target`. При ошибке прежний control plane восстанавливается. Unit не собирает и не загружает образы: после reboot он запускает только images точного подтверждённого `current-sha` и завершает старт только после Compose health checks и smoke test.
+
+## Управление сервисом
+
+```bash
+sudo systemctl status inf-project-preprod --no-pager
+sudo systemctl start inf-project-preprod
+sudo systemctl stop inf-project-preprod
+sudo systemctl restart inf-project-preprod
+sudo systemctl reload inf-project-preprod
+```
+
+`stop` штатно останавливает контейнеры, но не удаляет PostgreSQL volume. Состояние `active (exited)` нормально для `Type=oneshot`: оно означает, что стек был успешно приведён к подтверждённому релизу и прошёл smoke test. Падение процесса контейнера дополнительно обрабатывает Docker policy `unless-stopped`; Docker health status сам по себе не является непрерывным watchdog.
+
+Deploy и lifecycle-команды используют один lock. Если сервис был намеренно остановлен, deploy откажется запускать контейнеры в обход systemd: сначала выполните `sudo systemctl start inf-project-preprod`. Даже при повреждённом release metadata команда `stop` умеет безопасно остановить контейнеры по Compose project label без удаления volume.
 
 ## Обычный релиз DEV → PREPROD
 
@@ -75,10 +94,10 @@ Deploy:
 4. На VM запускается:
 
 ```bash
-/opt/inf-project/current/scripts/preprod/deploy.sh v0.8.1-preprod.1
+/usr/local/sbin/inf-project-preprod-deploy v0.8.1-preprod.1
 ```
 
-Никогда не разворачивайте «последний commit ветки» без фиксации SHA/tag.
+Stable launcher разрешает exact tag/SHA и, если candidate содержит новую совместимую deploy-реализацию, передаёт управление ей до изменения runtime. Поэтому infrastructure scripts могут обновляться следующими тегами, а rollback на старый application release остаётся управляемым. Никогда не разворачивайте «последний commit ветки» без фиксации SHA/tag.
 
 ## Проверка
 
@@ -92,6 +111,7 @@ Deploy:
 
 ```bash
 docker compose \
+  --project-name inf-project-preprod \
   --env-file /opt/inf-project/shared/.env \
   -f /opt/inf-project/current/compose.preprod.yaml \
   ps
@@ -108,19 +128,21 @@ df -h /
 2. создать или изменить задачу в первом браузере;
 3. убедиться, что второй увидел изменение не позднее чем через 5 секунд;
 4. запустить таймер, обновить страницу и остановить таймер;
-5. перезапустить контейнеры без `-v` и проверить сохранность данных;
+5. выполнить `sudo systemctl restart inf-project-preprod` и проверить сохранность данных;
 6. убедиться, что импорт и сброс заблокированы.
 
 ## Диагностика
 
 ```bash
 docker compose \
+  --project-name inf-project-preprod \
   --env-file /opt/inf-project/shared/.env \
   -f /opt/inf-project/current/compose.preprod.yaml \
   logs --tail=200 web api db
 
 sudo nginx -t
-sudo systemctl status nginx docker --no-pager
+sudo systemctl status inf-project-preprod nginx docker --no-pager
+sudo journalctl -u inf-project-preprod --since today --no-pager
 ```
 
 Это локальные логи контейнеров с ограничением 10 MB × 3 файла, не централизованное логирование. Метаданные идемпотентных запросов ограничены 7 днями и 10 000 строками; полные снимки состояния в них не хранятся.
@@ -128,7 +150,7 @@ sudo systemctl status nginx docker --no-pager
 ## Откат
 
 ```bash
-/opt/inf-project/current/scripts/preprod/rollback.sh
+/usr/local/sbin/inf-project-preprod-rollback
 ```
 
 Откат меняет web/API images и сохраняет PostgreSQL volume. Он допустим только между версиями с совместимой схемой. Для первого инфраструктурного релиза предыдущей серверной версии нет.

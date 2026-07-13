@@ -1,0 +1,27 @@
+[Unit]
+Description=INF Project shared PREPROD
+Documentation=file:/opt/inf-project/current/docs/PREPROD_RUNBOOK.md
+Requires=docker.service
+Wants=network-online.target nginx.service
+After=docker.service network-online.target nginx.service
+PartOf=docker.service
+RequiresMountsFor=/opt/inf-project
+StartLimitIntervalSec=900
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=INF_PROJECT_ROOT=/opt/inf-project
+ExecStart=/usr/local/sbin/inf-project-preprod-control start
+ExecReload=/usr/local/sbin/inf-project-preprod-control reconcile
+ExecStop=/usr/local/sbin/inf-project-preprod-control stop
+TimeoutStartSec=1000
+TimeoutStopSec=120
+Restart=on-failure
+RestartSec=15
+UMask=0077
+SyslogIdentifier=inf-project-preprod
+
+[Install]
+WantedBy=multi-user.target

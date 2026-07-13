@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
+# INF_PROJECT_DEPLOY_PROTOCOL=1
 set -Eeuo pipefail
 
 if [[ $# -ne 1 ]]; then
-  echo "Usage: $0 <git-tag-or-sha>" >&2
+  echo "Usage: $0 <git-tag-or-sha|--previous>" >&2
   exit 1
 fi
 
-ref=$1
+requested_ref=$1
 app_root=${INF_PROJECT_ROOT:-/opt/inf-project}
 repository_url=${INF_PROJECT_REPOSITORY_URL:-https://github.com/nadirakpayev/INF-Project-Management-System.git}
 repository_dir="${app_root}/repository"
@@ -19,16 +20,80 @@ if [[ ${EUID} -ne 0 ]]; then
 fi
 
 mkdir -p "${releases_dir}" "${shared_dir}"
+
+lock_wait_seconds=${INF_PROJECT_LIFECYCLE_LOCK_WAIT_SECONDS:-900}
+if [[ ! ${lock_wait_seconds} =~ ^[0-9]+$ ]] || (( lock_wait_seconds < 1 )); then
+  echo "INF_PROJECT_LIFECYCLE_LOCK_WAIT_SECONDS must be a positive integer." >&2
+  exit 1
+fi
+if [[ ${INF_PROJECT_LIFECYCLE_LOCK_HELD:-false} == true ]]; then
+  lifecycle_lock_fd=${INF_PROJECT_LIFECYCLE_LOCK_FD:-}
+  if [[ ! ${lifecycle_lock_fd} =~ ^[0-9]+$ ]] || \
+    [[ ! -e /proc/$$/fd/${lifecycle_lock_fd} ]] || \
+    [[ $(readlink -f "/proc/$$/fd/${lifecycle_lock_fd}") != "$(readlink -f "${shared_dir}")" ]]; then
+    echo "The inherited PREPROD lifecycle lock is invalid." >&2
+    exit 1
+  fi
+else
+  exec {lifecycle_lock_fd}<"${shared_dir}"
+  if ! flock -w "${lock_wait_seconds}" "${lifecycle_lock_fd}"; then
+    echo "Another PREPROD deploy or service operation is still running." >&2
+    exit 1
+  fi
+fi
+
+service_needs_recovery=false
+if systemctl cat inf-project-preprod.service >/dev/null 2>&1; then
+  if systemctl is-active --quiet inf-project-preprod.service; then
+    :
+  elif systemctl is-failed --quiet inf-project-preprod.service; then
+    service_needs_recovery=true
+    echo "inf-project-preprod.service is failed; deploy will recover it after validation." >&2
+  else
+    echo "inf-project-preprod.service is intentionally inactive." >&2
+    echo "Start the service before deploy so systemd and Compose cannot disagree." >&2
+    exit 1
+  fi
+fi
+
+if [[ ${requested_ref} == "--previous" ]]; then
+  previous_file="${shared_dir}/previous-sha"
+  if [[ ! -s ${previous_file} ]]; then
+    echo "No previous compatible release has been recorded." >&2
+    exit 1
+  fi
+  ref=$(tr -d '[:space:]' < "${previous_file}")
+else
+  ref=${requested_ref}
+fi
+
 if [[ ! -d ${repository_dir}/.git ]]; then
   git clone --filter=blob:none "${repository_url}" "${repository_dir}"
 fi
 
 git -C "${repository_dir}" fetch --prune --tags origin
-sha=$(git -C "${repository_dir}" rev-parse --verify "${ref}^{commit}")
+sha=$(git -C "${repository_dir}" rev-parse --verify --end-of-options "${ref}^{commit}")
 release_dir="${releases_dir}/${sha}"
 git -C "${repository_dir}" worktree prune
 if [[ ! -d ${release_dir} ]]; then
   git -C "${repository_dir}" worktree add --detach "${release_dir}" "${sha}"
+fi
+
+candidate_deploy="${release_dir}/scripts/preprod/deploy.sh"
+running_deploy=$(readlink -f "${BASH_SOURCE[0]}")
+if [[ -x ${candidate_deploy} ]] && [[ $(readlink -f "${candidate_deploy}") != "${running_deploy}" ]]; then
+  candidate_protocol=$(sed -n 's/^# INF_PROJECT_DEPLOY_PROTOCOL=\([0-9][0-9]*\)$/\1/p' "${candidate_deploy}" | head -n 1)
+  if [[ ${candidate_protocol} == 1 ]]; then
+    echo "Switching to deploy implementation from candidate ${sha}."
+    INF_PROJECT_LIFECYCLE_LOCK_HELD=true
+    INF_PROJECT_LIFECYCLE_LOCK_FD=${lifecycle_lock_fd}
+    source "${candidate_deploy}" "${sha}"
+    exit $?
+  fi
+  if [[ -n ${candidate_protocol} ]]; then
+    echo "Candidate ${sha} requires unsupported deploy protocol ${candidate_protocol}." >&2
+    exit 1
+  fi
 fi
 
 if [[ ! -f ${env_file} ]]; then
@@ -135,6 +200,7 @@ restore_current_release() {
   APP_IMAGE_TAG=${current_sha} \
   APP_VERSION=${current_version} \
     "${docker_command[@]}" compose \
+      --project-name inf-project-preprod \
       --env-file "${env_file}" \
       -f "${current_release}/compose.preprod.yaml" \
       up -d --remove-orphans --wait
@@ -145,7 +211,12 @@ export APP_GIT_SHA=${sha}
 export APP_IMAGE_TAG=${sha}
 export APP_VERSION=${version}
 
-compose=("${docker_command[@]}" compose --env-file "${env_file}" -f "${release_dir}/compose.preprod.yaml")
+compose=(
+  "${docker_command[@]}" compose
+  --project-name inf-project-preprod
+  --env-file "${env_file}"
+  -f "${release_dir}/compose.preprod.yaml"
+)
 "${compose[@]}" build --pull
 
 restore_or_stop_containers() {
@@ -222,12 +293,29 @@ if [[ ${current_sha} == "${sha}" ]]; then
   previous_sha=${recorded_previous_sha}
 fi
 if [[ -n ${previous_sha} && ${previous_sha} != "${sha}" ]]; then
-  printf '%s\n' "${previous_sha}" > "${shared_dir}/previous-sha"
+  previous_tmp=$(mktemp "${shared_dir}/previous-sha.tmp.XXXXXX")
+  printf '%s\n' "${previous_sha}" > "${previous_tmp}"
+  mv -f "${previous_tmp}" "${shared_dir}/previous-sha"
 fi
-printf '%s\n' "${sha}" > "${shared_dir}/current-sha"
-ln -sfn "${release_dir}" "${app_root}/current"
+current_tmp=$(mktemp "${shared_dir}/current-sha.tmp.XXXXXX")
+printf '%s\n' "${sha}" > "${current_tmp}"
+mv -f "${current_tmp}" "${shared_dir}/current-sha"
+
+current_link_tmp="${app_root}/.current.${sha}.$$"
+rm -f "${current_link_tmp}"
+ln -s "${release_dir}" "${current_link_tmp}"
+mv -Tf "${current_link_tmp}" "${app_root}/current"
 
 cleanup_old_artifacts "${sha}" "${previous_sha}"
 "${docker_command[@]}" builder prune --force >/dev/null || true
+
+if [[ ${service_needs_recovery} == true ]]; then
+  echo "Recovering inf-project-preprod.service on confirmed release ${sha}."
+  flock -u "${lifecycle_lock_fd}"
+  sudo systemctl stop inf-project-preprod.service || true
+  sudo systemctl reset-failed inf-project-preprod.service
+  sudo systemctl start inf-project-preprod.service
+  "${release_dir}/scripts/preprod/smoke-test.sh"
+fi
 
 echo "INF Project ${version} (${sha}) is running on PREPROD."

@@ -41,6 +41,15 @@ pnpm build
 
 Первичная подготовка Ubuntu и все операции релиза описаны в [PREPROD runbook](docs/PREPROD_RUNBOOK.md). Заметки к версии находятся в [release notes 0.8](docs/RELEASE_NOTES_0.8.md).
 
+После установки infrastructure service стек управляется как единое приложение:
+
+```bash
+sudo systemctl status inf-project-preprod
+sudo systemctl restart inf-project-preprod
+```
+
+Последующие точные теги разворачиваются стабильной командой `/usr/local/sbin/inf-project-preprod-deploy <tag>`.
+
 ## Что уже работает
 
 - реестр и обзор портфеля проектов, этапы и календарный план;
