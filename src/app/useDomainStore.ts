@@ -137,7 +137,7 @@ export function useDomainStore() {
         applySnapshot(snapshot);
         setSyncStatus(pendingMutationsRef.current > 0 ? "SYNCING" : "ONLINE");
         if (connectionFailedRef.current && announceRecovery) {
-          showNotice("Соединение с общим PREPROD восстановлено.", "success");
+          showNotice("Соединение восстановлено.", "success");
         }
         connectionFailedRef.current = false;
         return true;
@@ -206,7 +206,7 @@ export function useDomainStore() {
 
       const run = async (): Promise<boolean> => {
         if (revisionRef.current < 0) {
-          showNotice("Общие данные ещё не загружены. Дождитесь соединения с PREPROD.", "warning");
+          showNotice("Общие данные ещё не загружены. Дождитесь соединения с сервером.", "warning");
           return false;
         }
 
@@ -250,13 +250,15 @@ export function useDomainStore() {
             error instanceof SharedStateApiError &&
             error.status === 409 &&
             error.code === "REVISION_CONFLICT";
-          if (!isRevisionConflict) {
+          if (isRevisionConflict && error.snapshot) {
+            applySnapshot(error.snapshot);
+          } else if (!isRevisionConflict) {
             await refreshSharedState(undefined, false);
           }
 
           const message =
             isRevisionConflict
-              ? "Данные изменил другой участник. Закройте форму и откройте её снова — устаревшая версия не будет сохранена."
+              ? "Данные изменил другой участник. Актуальная версия загружена — проверьте форму и повторите действие."
               : errorMessage(error);
           showNotice(message, isRevisionConflict ? "warning" : "danger");
           return false;
@@ -372,7 +374,7 @@ export function useDomainStore() {
   const reset = useCallback(async (): Promise<boolean> => {
     if (dataMode === "SHARED") {
       if (!canReplaceSharedState) {
-        showNotice("Сброс общих данных отключён в PREPROD.", "warning");
+        showNotice("Сброс общих данных отключён.", "warning");
         return false;
       }
       return runSharedMutation(
@@ -412,7 +414,7 @@ export function useDomainStore() {
     async (raw: string): Promise<boolean> => {
       if (dataMode === "SHARED") {
         if (!canReplaceSharedState) {
-          showNotice("Импорт с заменой общих данных отключён в PREPROD.", "warning");
+          showNotice("Импорт с заменой общих данных отключён.", "warning");
           return false;
         }
         try {

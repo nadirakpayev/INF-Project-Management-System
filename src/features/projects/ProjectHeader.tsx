@@ -1,8 +1,12 @@
 import Menu from "lucide-react/dist/esm/icons/menu.mjs";
 import Plus from "lucide-react/dist/esm/icons/plus.mjs";
 import Search from "lucide-react/dist/esm/icons/search.mjs";
-import type { RefObject } from "react";
+import type { MouseEvent, RefObject } from "react";
 
+import {
+  projectRoutePath,
+  shouldHandleClientNavigation,
+} from "../../app/routes";
 import { Button } from "../../components/ui/Button";
 import { IconButton } from "../../components/ui/IconButton";
 import { StatusDot } from "../../components/ui/Badge";
@@ -89,7 +93,7 @@ export function ProjectHeader({
         </Button>
       </header>
 
-      <nav className="project-tabs" aria-label="Представления проекта" role="tablist">
+      <nav className="project-tabs" aria-label="Представления проекта">
         {(
           [
             ["BACKLOG", "Бэклог"],
@@ -100,16 +104,19 @@ export function ProjectHeader({
             ["OVERVIEW", "Обзор"],
           ] as const
         ).map(([value, label]) => (
-          <button
+          <a
             key={value}
-            type="button"
-            role="tab"
-            aria-selected={tab === value}
+            href={projectRoutePath(project.key, value)}
+            aria-current={tab === value ? "page" : undefined}
             data-active={tab === value}
-            onClick={() => onTabChange(value)}
+            onClick={(event: MouseEvent<HTMLAnchorElement>) => {
+              if (!shouldHandleClientNavigation(event)) return;
+              event.preventDefault();
+              onTabChange(value);
+            }}
           >
             {label}
-          </button>
+          </a>
         ))}
       </nav>
     </div>

@@ -21,8 +21,17 @@ import Layers3 from "lucide-react/dist/esm/icons/layers-3.mjs";
 import ListFilter from "lucide-react/dist/esm/icons/list-filter.mjs";
 import Search from "lucide-react/dist/esm/icons/search.mjs";
 import TriangleAlert from "lucide-react/dist/esm/icons/triangle-alert.mjs";
-import { useMemo, useState, type CSSProperties } from "react";
+import {
+  useMemo,
+  useState,
+  type CSSProperties,
+  type MouseEvent,
+} from "react";
 
+import {
+  shouldHandleClientNavigation,
+  workItemRoutePath,
+} from "../../app/routes";
 import { Avatar } from "../../components/ui/Avatar";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
@@ -204,6 +213,16 @@ function poolReason(item: ScopedResourcePoolItem): string {
   return reasons.join(", ");
 }
 
+function openWorkItemFromLink(
+  event: MouseEvent<HTMLAnchorElement>,
+  workItemId: EntityId,
+  onOpen: (workItemId: EntityId) => void,
+) {
+  if (!shouldHandleClientNavigation(event)) return;
+  event.preventDefault();
+  onOpen(workItemId);
+}
+
 function DraggablePoolItem({
   canSchedule,
   item,
@@ -236,10 +255,12 @@ function DraggablePoolItem({
       data-scheduling-disabled={!canSchedule}
       style={{ transform: CSS.Translate.toString(transform) }}
     >
-      <button
+      <a
         className="resource-pool-item__main"
-        type="button"
-        onClick={() => onOpen(item.workItem.id)}
+        href={workItemRoutePath(item.key)}
+        onClick={(event) =>
+          openWorkItemFromLink(event, item.workItem.id, onOpen)
+        }
       >
         <span>
           <strong>{item.key}</strong>
@@ -250,7 +271,7 @@ function DraggablePoolItem({
           {showProjectContext ? `${item.project.name} · ` : ""}
           {poolReason(item)}
         </small>
-      </button>
+      </a>
       <button
         {...attributes}
         {...listeners}
@@ -375,23 +396,27 @@ function DraggableTaskBar({
   };
 
   return (
-    <button
+    <a
       {...(canSchedule ? attributes : {})}
       {...(canSchedule ? listeners : {})}
       ref={setNodeRef}
       className="resource-task-bar"
       data-dragging={isDragging}
       data-scheduling-disabled={!canSchedule}
-      type="button"
+      draggable={false}
+      href={workItemRoutePath(allocation.key)}
+      role="link"
       style={style}
-      onClick={() => onOpen(allocation.workItem.id)}
+      onClick={(event) =>
+        openWorkItemFromLink(event, allocation.workItem.id, onOpen)
+      }
       aria-label={`${allocation.key}: открыть задачу${canSchedule ? ", можно перенести в плане" : ", планирование недоступно"}`}
       title={`${allocation.key}: ${allocation.workItem.title}. ${formatResourceMinutes(allocation.visiblePlannedMinutes)} за выбранный период${canSchedule ? ". Перетащите, чтобы изменить план" : ". Нет прав изменять план"}`}
     >
       <span>{allocation.key}</span>
       <strong>{allocation.workItem.title}</strong>
       <small>{formatResourceMinutes(allocation.visiblePlannedMinutes)}</small>
-    </button>
+    </a>
   );
 }
 

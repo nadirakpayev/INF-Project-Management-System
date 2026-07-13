@@ -10,6 +10,7 @@
 html {
   min-width: 20rem;
   min-height: 100%;
+  scrollbar-gutter: stable;
   background: var(--canvas);
   color: var(--text);
   font-family: var(--font-sans);

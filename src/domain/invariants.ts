@@ -1,4 +1,5 @@
 import { DomainError } from "./errors";
+import { assertStoredCommentMentionsValid } from "./comments";
 import {
   getEffectiveStageId,
   getProjectOrThrow,
@@ -211,10 +212,30 @@ export function assertProjectValid(
   }
   assertDateRange(project.startDate, project.targetDate, "Проект");
 
+  const maximumWorkItemSequence = state.workItems
+    .filter((item) => item.projectId === project.id)
+    .reduce((maximum, item) => Math.max(maximum, item.sequence), 0);
+  if (
+    project.nextWorkItemSequence !== undefined &&
+    (!Number.isSafeInteger(project.nextWorkItemSequence) ||
+      project.nextWorkItemSequence <= maximumWorkItemSequence)
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Счётчик номеров задач проекта должен быть больше всех выданных номеров.",
+      {
+        projectId: project.id,
+        nextWorkItemSequence: project.nextWorkItemSequence,
+        maximumWorkItemSequence,
+      },
+    );
+  }
+
   if (
     previousProject &&
     previousProject.key !== project.key &&
-    state.workItems.some((item) => item.projectId === project.id)
+    (state.workItems.some((item) => item.projectId === project.id) ||
+      (previousProject.nextWorkItemSequence ?? 1) > 1)
   ) {
     throw new DomainError(
       "INVALID_INPUT",
@@ -338,6 +359,17 @@ export function assertWorkItemPlacementValid(
       "CORRUPTED_STATE",
       "Номер рабочего элемента должен быть положительным целым числом.",
       { workItemId: item.id, sequence: item.sequence },
+    );
+  }
+  if (
+    item.previousKeys &&
+    (new Set(item.previousKeys).size !== item.previousKeys.length ||
+      item.previousKeys.some((key) => !key.trim() || key === `${project.key}-${item.sequence}`))
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "История ключей задачи содержит пустые, повторные или текущий ключ.",
+      { workItemId: item.id },
     );
   }
   if (
@@ -660,6 +692,30 @@ export function assertDomainStateIntegrity(state: DomainState): void {
         "Автор комментария отсутствует в локальных данных.",
       );
     }
+    if (!comment.body.trim()) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Комментарий не может быть пустым.",
+        { commentId: comment.id },
+      );
+    }
+    if (comment.parentCommentId) {
+      const parent = state.comments.find(
+        (candidate) => candidate.id === comment.parentCommentId,
+      );
+      if (
+        !parent ||
+        parent.workItemId !== comment.workItemId ||
+        parent.parentCommentId
+      ) {
+        throw new DomainError(
+          "CORRUPTED_STATE",
+          "Ветка комментариев содержит недопустимую родительскую ссылку.",
+          { commentId: comment.id, parentCommentId: comment.parentCommentId },
+        );
+      }
+    }
+    assertStoredCommentMentionsValid(state, comment);
   }
   for (const worklog of state.worklogs) {
     const workItem = getWorkItemOrThrow(state, worklog.workItemId);

@@ -148,12 +148,12 @@ export class SharedStateApi {
     } catch (error) {
       if (error instanceof SharedStateApiError) throw error;
       if (controller.signal.aborted) {
-        throw new SharedStateApiError("Сервер PREPROD не ответил вовремя.", {
+        throw new SharedStateApiError("Сервер не ответил вовремя.", {
           code: "REQUEST_TIMEOUT",
           status: 0,
         });
       }
-      throw new SharedStateApiError("Нет соединения с общим сервером PREPROD.", {
+      throw new SharedStateApiError("Нет соединения с сервером.", {
         code: "NETWORK_ERROR",
         status: 0,
       });

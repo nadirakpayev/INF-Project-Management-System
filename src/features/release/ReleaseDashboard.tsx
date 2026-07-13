@@ -6,10 +6,17 @@ import CalendarClock from "lucide-react/dist/esm/icons/calendar-clock.mjs";
 import CircleGauge from "lucide-react/dist/esm/icons/gauge.mjs";
 import FolderKanban from "lucide-react/dist/esm/icons/folder-kanban.mjs";
 import TrendingUp from "lucide-react/dist/esm/icons/trending-up.mjs";
+import type { MouseEvent } from "react";
 
+import {
+  projectRoutePath,
+  shouldHandleClientNavigation,
+  workItemRoutePath,
+} from "../../app/routes";
 import { Avatar } from "../../components/ui/Avatar";
 import { Badge } from "../../components/ui/Badge";
 import { classNames } from "../../components/ui/classNames";
+import { getWorkItemKey } from "../../domain/selectors";
 import type { DomainState, EntityId, ProjectHealth, User } from "../../domain/types";
 import {
   buildReleaseDashboardModel,
@@ -55,6 +62,15 @@ function KpiIcon({ id }: Pick<DashboardKpi, "id">) {
   return <CalendarClock aria-hidden="true" />;
 }
 
+function handleRouteClick(
+  event: MouseEvent<HTMLAnchorElement>,
+  navigate: () => void,
+) {
+  if (!shouldHandleClientNavigation(event)) return;
+  event.preventDefault();
+  navigate();
+}
+
 export function ReleaseDashboard({
   state,
   currentUser,
@@ -65,6 +81,8 @@ export function ReleaseDashboard({
   onOpenWorkItem,
 }: ReleaseDashboardProps) {
   const model = buildReleaseDashboardModel(state, currentUser.id, today);
+  const projectById = new Map(state.projects.map((project) => [project.id, project]));
+  const workItemById = new Map(state.workItems.map((workItem) => [workItem.id, workItem]));
 
   const openAttentionItem = (projectId: EntityId, workItemId?: EntityId) => {
     if (workItemId && onOpenWorkItem) {
@@ -127,15 +145,9 @@ export function ReleaseDashboard({
               <span>Срок</span>
               <span />
             </div>
-            {model.projects.map((summary) => (
-              <button
-                className="release-project-row"
-                data-selected={summary.project.id === selectedProjectId}
-                disabled={!onOpenProject}
-                key={summary.project.id}
-                type="button"
-                onClick={() => onOpenProject?.(summary.project.id)}
-              >
+            {model.projects.map((summary) => {
+              const content = (
+                <>
                 <span className="release-project-row__identity">
                   <i style={{ background: summary.project.color ?? "var(--accent)" }} />
                   <span>
@@ -170,9 +182,33 @@ export function ReleaseDashboard({
                 <span className="release-project-row__date">
                   {formatReleaseDate(summary.project.targetDate)}
                 </span>
-                <ArrowRight size={16} aria-hidden="true" />
-              </button>
-            ))}
+                  <ArrowRight size={16} aria-hidden="true" />
+                </>
+              );
+              return onOpenProject ? (
+                <a
+                  className="release-project-row"
+                  data-selected={summary.project.id === selectedProjectId}
+                  href={projectRoutePath(summary.project.key)}
+                  key={summary.project.id}
+                  onClick={(event) =>
+                    handleRouteClick(event, () => onOpenProject(summary.project.id))
+                  }
+                >
+                  {content}
+                </a>
+              ) : (
+                <button
+                  className="release-project-row"
+                  data-selected={summary.project.id === selectedProjectId}
+                  disabled
+                  key={summary.project.id}
+                  type="button"
+                >
+                  {content}
+                </button>
+              );
+            })}
           </div>
         </section>
 
@@ -186,22 +222,51 @@ export function ReleaseDashboard({
               <AlertTriangle size={18} aria-hidden="true" />
             </header>
             <div className="release-attention__list">
-              {model.attention.map((item) => (
-                <button
-                  type="button"
-                  key={item.id}
-                  data-severity={item.severity}
-                  disabled={!onOpenProject && !onOpenWorkItem}
-                  onClick={() => openAttentionItem(item.projectId, item.workItemId)}
-                >
+              {model.attention.map((item) => {
+                const project = projectById.get(item.projectId);
+                const workItem = item.workItemId
+                  ? workItemById.get(item.workItemId)
+                  : undefined;
+                const href =
+                  workItem && onOpenWorkItem
+                    ? workItemRoutePath(getWorkItemKey(state, workItem))
+                    : project && onOpenProject
+                      ? projectRoutePath(project.key)
+                      : undefined;
+                const content = (
+                  <>
                   <span className="release-signal-dot" aria-hidden="true" />
                   <span>
                     <strong>{item.title}</strong>
                     <small>{item.detail}</small>
                   </span>
-                  <ArrowRight size={15} aria-hidden="true" />
-                </button>
-              ))}
+                    <ArrowRight size={15} aria-hidden="true" />
+                  </>
+                );
+                return href ? (
+                  <a
+                    data-severity={item.severity}
+                    href={href}
+                    key={item.id}
+                    onClick={(event) =>
+                      handleRouteClick(event, () =>
+                        openAttentionItem(item.projectId, item.workItemId),
+                      )
+                    }
+                  >
+                    {content}
+                  </a>
+                ) : (
+                  <button
+                    data-severity={item.severity}
+                    disabled
+                    key={item.id}
+                    type="button"
+                  >
+                    {content}
+                  </button>
+                );
+              })}
               {model.attention.length === 0 ? (
                 <div className="release-empty-state">
                   <span>✓</span>
@@ -221,22 +286,36 @@ export function ReleaseDashboard({
               <Activity size={18} aria-hidden="true" />
             </header>
             <ol className="release-activity__list">
-              {model.recentActivity.map((item) => (
-                <li key={item.event.id}>
-                  {item.actor ? <Avatar name={item.actor.displayName} size="sm" /> : null}
-                  <button
-                    type="button"
-                    disabled={!item.workItem || !onOpenWorkItem}
-                    onClick={() => (item.workItem ? onOpenWorkItem?.(item.workItem.id) : undefined)}
-                  >
+              {model.recentActivity.map((item) => {
+                const content = (
+                  <>
                     <span>
                       <strong>{item.actor?.displayName ?? "Участник"}</strong> {item.action}
                     </span>
                     <small>{item.subject}</small>
                     <time dateTime={item.event.occurredAt}>{item.timestampLabel}</time>
-                  </button>
-                </li>
-              ))}
+                  </>
+                );
+                return (
+                  <li key={item.event.id}>
+                    {item.actor ? <Avatar name={item.actor.displayName} size="sm" /> : null}
+                    {item.workItem && onOpenWorkItem ? (
+                      <a
+                        href={workItemRoutePath(getWorkItemKey(state, item.workItem))}
+                        onClick={(event) =>
+                          handleRouteClick(event, () => onOpenWorkItem(item.workItem!.id))
+                        }
+                      >
+                        {content}
+                      </a>
+                    ) : (
+                      <button type="button" disabled>
+                        {content}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
             </ol>
           </section>
         </aside>

@@ -1,10 +1,14 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, MouseEvent } from "react";
 import CalendarRange from "lucide-react/dist/esm/icons/calendar-range.mjs";
 import CircleDashed from "lucide-react/dist/esm/icons/circle-dashed.mjs";
 import Diamond from "lucide-react/dist/esm/icons/diamond.mjs";
 import Milestone from "lucide-react/dist/esm/icons/milestone.mjs";
 import UserRound from "lucide-react/dist/esm/icons/user-round.mjs";
 
+import {
+  shouldHandleClientNavigation,
+  workItemRoutePath,
+} from "../../app/routes";
 import { classNames } from "../../components/ui/classNames";
 import type { DomainState, EntityId, Project, User } from "../../domain/types";
 import {
@@ -35,6 +39,15 @@ type PositionedItemStyle = CSSProperties & {
 function markerLabel(item: TimelineWorkItem): string {
   const due = item.dueDate ? `Срок ${formatReleaseDate(item.dueDate)}` : "Без срока";
   return `${item.key}: ${item.workItem.title}. ${due}`;
+}
+
+function handleRouteClick(
+  event: MouseEvent<HTMLAnchorElement>,
+  navigate: () => void,
+) {
+  if (!shouldHandleClientNavigation(event)) return;
+  event.preventDefault();
+  navigate();
 }
 
 export function ProjectTimeline({
@@ -141,32 +154,49 @@ export function ProjectTimeline({
                     </div>
                   ) : null}
 
-                  {row.items.map((item, index) =>
-                    item.leftPercent !== undefined ? (
-                      <button
-                        type="button"
-                        className="release-timeline-item"
-                        data-current-user={item.isCurrentUser}
-                        data-done={item.statusCategory === "DONE"}
-                        data-edge={item.leftPercent > 84}
-                        data-overdue={item.isOverdue}
-                        disabled={!onOpenWorkItem}
-                        key={item.workItem.id}
-                        onClick={() => onOpenWorkItem?.(item.workItem.id)}
-                        aria-label={markerLabel(item)}
-                        title={markerLabel(item)}
-                        style={
-                          {
-                            "--item-left": `${item.leftPercent}%`,
-                            "--item-lane": index % 2,
-                          } as PositionedItemStyle
-                        }
-                      >
+                  {row.items.map((item, index) => {
+                    if (item.leftPercent === undefined) return null;
+                    const commonProps = {
+                      "aria-label": markerLabel(item),
+                      className: "release-timeline-item",
+                      "data-current-user": item.isCurrentUser,
+                      "data-done": item.statusCategory === "DONE",
+                      "data-edge": item.leftPercent > 84,
+                      "data-overdue": item.isOverdue,
+                      style: {
+                        "--item-left": `${item.leftPercent}%`,
+                        "--item-lane": index % 2,
+                      } as PositionedItemStyle,
+                      title: markerLabel(item),
+                    };
+                    const content = (
+                      <>
                         <span aria-hidden="true" />
                         <small>{item.key}</small>
+                      </>
+                    );
+                    return onOpenWorkItem ? (
+                      <a
+                        {...commonProps}
+                        href={workItemRoutePath(item.key)}
+                        key={item.workItem.id}
+                        onClick={(event) =>
+                          handleRouteClick(event, () => onOpenWorkItem(item.workItem.id))
+                        }
+                      >
+                        {content}
+                      </a>
+                    ) : (
+                      <button
+                        {...commonProps}
+                        disabled
+                        key={item.workItem.id}
+                        type="button"
+                      >
+                        {content}
                       </button>
-                    ) : null,
-                  )}
+                    );
+                  })}
                 </div>
               </article>
             ))}

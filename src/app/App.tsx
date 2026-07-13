@@ -6,6 +6,7 @@ import X from "lucide-react/dist/esm/icons/x.mjs";
 import {
   lazy,
   Suspense,
+  useCallback,
   useDeferredValue,
   useEffect,
   useRef,
@@ -18,6 +19,7 @@ import { SEED_IDS } from "../data/seed";
 import type {
   CreateProjectInput,
   DomainCommand,
+  MoveWorkItemInput,
   UpdateProjectInput,
   UpdateWorkItemInput,
 } from "../domain/commands";
@@ -68,6 +70,7 @@ import { BacklogView } from "../features/work-items/BacklogView";
 import {
   BoardView,
   type BoardMoveDestination,
+  type BoardMoveValidation,
 } from "../features/work-items/BoardView";
 import {
   FilterToolbar,
@@ -77,6 +80,7 @@ import {
   type WorkItemFilters,
 } from "../features/work-items/work-item-filters";
 import { MyWorkView } from "../features/work-items/MyWorkView";
+import { MoveWorkItemDialog } from "../features/work-items/MoveWorkItemDialog";
 import {
   QuickCreateDialog,
   type QuickCreateInput,
@@ -95,6 +99,13 @@ import {
   saveAppPreferences,
   type TaskViewMode,
 } from "./preferences";
+import {
+  parseAppRoute,
+  projectRoutePath,
+  sectionRoutePath,
+  workItemRoutePath,
+  type AppRoute,
+} from "./routes";
 import "./app.css";
 
 const WorkItemDetails = lazy(async () => {
@@ -117,6 +128,16 @@ interface CreateDialogState {
 }
 
 const initialPreferences = loadAppPreferences();
+const initialBrowserRoute: AppRoute =
+  typeof window === "undefined"
+    ? { section: initialPreferences.section }
+    : parseAppRoute(window.location.pathname, window.location.search);
+
+function getCurrentBrowserPath(): string {
+  return typeof window === "undefined"
+    ? "/overview"
+    : `${window.location.pathname}${window.location.search}`;
+}
 
 function getLocalToday(): string {
   const now = new Date();
@@ -203,6 +224,7 @@ function matchesText(view: WorkItemView, query: string): boolean {
     view.project.name,
     view.project.key,
     view.type.name,
+    ...(view.item.previousKeys ?? []),
     ...view.item.labels,
   ]
     .filter(Boolean)
@@ -263,20 +285,21 @@ export function App() {
     syncStatus,
   } = useDomainStore();
 
-  const [section, setSection] = useState<AppSection>(initialPreferences.section);
+  const [browserRoute, setBrowserRoute] = useState<AppRoute>(initialBrowserRoute);
+  const [section, setSection] = useState<AppSection>(initialBrowserRoute.section);
   const [projectTab, setProjectTab] = useState<ProjectTab>(
-    initialPreferences.projectTab,
+    initialBrowserRoute.projectTab ?? initialPreferences.projectTab,
   );
   const [selectedProjectId, setSelectedProjectId] = useState<EntityId>(
     initialPreferences.selectedProjectId ?? SEED_IDS.projects.pmSystem,
   );
   const [selectedStageId, setSelectedStageId] = useState<EntityId | "ALL">("ALL");
   const [selectedWorkItemId, setSelectedWorkItemId] = useState<EntityId | undefined>(
-    initialPreferences.selectedWorkItemId,
+    undefined,
   );
   const [selectedTaskDirty, setSelectedTaskDirty] = useState(false);
   const [taskViewMode, setTaskViewMode] = useState<TaskViewMode>(
-    initialPreferences.taskViewMode,
+    initialBrowserRoute.taskViewMode ?? initialPreferences.taskViewMode,
   );
   const [taskPanelWidth, setTaskPanelWidth] = useState(
     initialPreferences.taskPanelWidth,
@@ -286,6 +309,7 @@ export function App() {
   const [createDialog, setCreateDialog] = useState<CreateDialogState>();
   const [projectDialog, setProjectDialog] = useState<ProjectDialogState>();
   const [stageDialog, setStageDialog] = useState<StageDialogState>();
+  const [moveDialogOpen, setMoveDialogOpen] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
@@ -293,15 +317,35 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
   const workItemReturnFocusRef = useRef<HTMLElement | null>(null);
+  const workItemReturnUrlRef = useRef<string | undefined>(undefined);
+  const lastAcceptedBrowserPathRef = useRef(getCurrentBrowserPath());
   const deferredSearch = useDeferredValue(search.trim().toLocaleLowerCase("ru"));
   const today = useLocalToday();
   const taskPanelAvailable = useTaskPanelAvailability();
+
+  const updateBrowserPath = useCallback(
+    (path: string, options?: { replace?: boolean }) => {
+      if (typeof window === "undefined") return;
+      const currentPath = getCurrentBrowserPath();
+      if (currentPath !== path) {
+        if (options?.replace) {
+          window.history.replaceState({}, "", path);
+        } else {
+          window.history.pushState({}, "", path);
+        }
+      }
+      lastAcceptedBrowserPathRef.current = path;
+      setBrowserRoute(parseAppRoute(window.location.pathname, window.location.search));
+    },
+    [],
+  );
 
   const sharedSyncPaused =
     selectedTaskDirty ||
     Boolean(createDialog) ||
     Boolean(projectDialog) ||
     Boolean(stageDialog) ||
+    moveDialogOpen ||
     section === "SETTINGS";
 
   useEffect(() => {
@@ -312,6 +356,36 @@ export function App() {
     () => () => setSharedSyncPaused(false),
     [setSharedSyncPaused],
   );
+
+  useEffect(() => {
+    function handlePopState() {
+      const nextPath = getCurrentBrowserPath();
+      if (
+        selectedTaskDirty &&
+        !window.confirm(
+          "Есть несохраненные изменения задачи. Покинуть экран без сохранения?",
+        )
+      ) {
+        window.history.pushState({}, "", lastAcceptedBrowserPathRef.current);
+        return;
+      }
+      lastAcceptedBrowserPathRef.current = nextPath;
+      setBrowserRoute(parseAppRoute(window.location.pathname, window.location.search));
+    }
+
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [selectedTaskDirty]);
+
+  useEffect(() => {
+    if (!selectedTaskDirty) return;
+    function handleBeforeUnload(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [selectedTaskDirty]);
 
   const activeProjects = state.projects.filter((project) => !project.archivedAt);
   const activeProjectIds = new Set(activeProjects.map((project) => project.id));
@@ -484,6 +558,135 @@ export function App() {
   });
 
   useEffect(() => {
+    if (!isReady) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (browserRoute.workItemKey) {
+        const requestedKey = browserRoute.workItemKey.toLocaleUpperCase("ru");
+        const item = state.workItems.find((candidate) => {
+          if (candidate.archivedAt) return false;
+          const currentKey = getWorkItemKey(state, candidate).toLocaleUpperCase("ru");
+          return (
+            currentKey === requestedKey ||
+            candidate.previousKeys?.some(
+              (key) => key.toLocaleUpperCase("ru") === requestedKey,
+            )
+          );
+        });
+        const project = item
+          ? state.projects.find(
+              (candidate) =>
+                candidate.id === item.projectId && !candidate.archivedAt,
+            )
+          : undefined;
+        if (!item || !project) {
+          setSelectedWorkItemId(undefined);
+          setSelectedTaskDirty(false);
+          setSection("ALL_TASKS");
+          updateBrowserPath(sectionRoutePath("ALL_TASKS"), { replace: true });
+          showNotice(
+            "Задача по этой ссылке не найдена или находится в архиве.",
+            "warning",
+          );
+          return;
+        }
+
+        if (selectedWorkItemId !== item.id) {
+          setSelectedTaskDirty(false);
+          setSelectedWorkItemId(item.id);
+        }
+        setSelectedProjectId(project.id);
+        setSelectedStageId("ALL");
+        setSection("PROJECT");
+        if (browserRoute.taskViewMode) {
+          setTaskViewMode(browserRoute.taskViewMode);
+        }
+
+        const canonicalPath = workItemRoutePath(
+          getWorkItemKey(state, item),
+          browserRoute.taskViewMode ?? taskViewMode,
+        );
+        if (getCurrentBrowserPath() !== canonicalPath) {
+          updateBrowserPath(canonicalPath, { replace: true });
+        }
+        return;
+      }
+
+      if (browserRoute.projectKey) {
+        const project = state.projects.find(
+          (candidate) =>
+            !candidate.archivedAt &&
+            candidate.key.toLocaleUpperCase("ru") ===
+              browserRoute.projectKey?.toLocaleUpperCase("ru"),
+        );
+        if (!project) {
+          setSelectedWorkItemId(undefined);
+          setSelectedTaskDirty(false);
+          setSection("PROJECTS");
+          updateBrowserPath(sectionRoutePath("PROJECTS"), { replace: true });
+          showNotice(
+            "Проект по этой ссылке не найден или находится в архиве.",
+            "warning",
+          );
+          return;
+        }
+
+        const nextTab = browserRoute.projectTab ?? "BOARD";
+        setSelectedWorkItemId(undefined);
+        setSelectedTaskDirty(false);
+        setSelectedProjectId(project.id);
+        setSelectedStageId("ALL");
+        setProjectTab(nextTab);
+        setSection("PROJECT");
+        const canonicalPath = projectRoutePath(project.key, nextTab);
+        if (getCurrentBrowserPath() !== canonicalPath) {
+          updateBrowserPath(canonicalPath, { replace: true });
+        }
+        return;
+      }
+
+      const nextSection =
+        browserRoute.section === "PROJECT" ? "DASHBOARD" : browserRoute.section;
+      setSelectedWorkItemId(undefined);
+      setSelectedTaskDirty(false);
+      setSelectedStageId("ALL");
+      setSection(nextSection);
+      const canonicalPath = sectionRoutePath(nextSection);
+      if (getCurrentBrowserPath() !== canonicalPath) {
+        updateBrowserPath(canonicalPath, { replace: true });
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [
+    browserRoute,
+    isReady,
+    selectedWorkItemId,
+    showNotice,
+    state,
+    taskViewMode,
+    updateBrowserPath,
+  ]);
+
+  useEffect(() => {
+    if (selectedView) {
+      document.title = `${selectedView.key} · ${selectedView.item.title} | INF Project`;
+      return;
+    }
+    if (section === "PROJECT") {
+      document.title = `${selectedProject.name} | INF Project`;
+      return;
+    }
+    const sectionTitles: Record<Exclude<AppSection, "PROJECT">, string> = {
+      ALL_TASKS: "Все задачи",
+      DASHBOARD: "Обзор",
+      MY_WORK: "Моя работа",
+      PROJECTS: "Проекты",
+      RESOURCES: "Ресурсы",
+      SETTINGS: "Настройки",
+    };
+    document.title = `${sectionTitles[section]} | INF Project`;
+  }, [section, selectedProject.name, selectedView]);
+
+  useEffect(() => {
     saveAppPreferences({
       section,
       projectTab,
@@ -560,9 +763,18 @@ export function App() {
     if (nextSection !== "PROJECT") {
       setSelectedStageId("ALL");
     }
+    const nextPath =
+      nextSection === "PROJECT"
+        ? projectRoutePath(selectedProject.key, projectTab)
+        : sectionRoutePath(nextSection);
+    updateBrowserPath(nextPath);
   }
 
   function openProject(projectId: EntityId) {
+    const project = state.projects.find(
+      (candidate) => candidate.id === projectId && !candidate.archivedAt,
+    );
+    if (!project) return;
     if (
       selectedView &&
       selectedTaskDirty &&
@@ -577,9 +789,19 @@ export function App() {
     setSection("PROJECT");
     setMobileSidebarOpen(false);
     setMobileSearchOpen(false);
+    updateBrowserPath(projectRoutePath(project.key, projectTab));
   }
 
   function openWorkItem(workItemId: EntityId): boolean {
+    const item = state.workItems.find(
+      (candidate) => candidate.id === workItemId && !candidate.archivedAt,
+    );
+    const project = item
+      ? state.projects.find(
+          (candidate) => candidate.id === item.projectId && !candidate.archivedAt,
+        )
+      : undefined;
+    if (!item || !project) return false;
     if (
       selectedWorkItemId &&
       selectedWorkItemId !== workItemId &&
@@ -591,8 +813,19 @@ export function App() {
     if (document.activeElement instanceof HTMLElement) {
       workItemReturnFocusRef.current = document.activeElement;
     }
+    if (!selectedWorkItemId) {
+      workItemReturnUrlRef.current = getCurrentBrowserPath();
+    }
     setSelectedTaskDirty(false);
     setSelectedWorkItemId(workItemId);
+    setSelectedProjectId(item.projectId);
+    setSection("PROJECT");
+    updateBrowserPath(
+      workItemRoutePath(
+        getWorkItemKey(state, item),
+        taskPanelAvailable ? taskViewMode : "DIALOG",
+      ),
+    );
     return true;
   }
 
@@ -602,8 +835,44 @@ export function App() {
     );
     if (!item || !activeProjectIds.has(item.projectId)) return;
     if (!openWorkItem(item.id)) return;
-    setSelectedProjectId(item.projectId);
-    setSection("PROJECT");
+  }
+
+  function changeProjectTab(nextTab: ProjectTab) {
+    if (
+      selectedView &&
+      selectedTaskDirty &&
+      !window.confirm(
+        "Есть несохраненные изменения задачи. Переключить вкладку без сохранения?",
+      )
+    ) {
+      return;
+    }
+    setSelectedWorkItemId(undefined);
+    setSelectedTaskDirty(false);
+    workItemReturnUrlRef.current = undefined;
+    setProjectTab(nextTab);
+    updateBrowserPath(projectRoutePath(selectedProject.key, nextTab));
+  }
+
+  function changeTaskViewMode(nextMode: TaskViewMode) {
+    setTaskViewMode(nextMode);
+    if (!selectedItem) return;
+    updateBrowserPath(
+      workItemRoutePath(getWorkItemKey(state, selectedItem), nextMode),
+      { replace: true },
+    );
+  }
+
+  function closeSelectedWorkItem() {
+    setSelectedTaskDirty(false);
+    setSelectedWorkItemId(undefined);
+    const returnPath = workItemReturnUrlRef.current;
+    workItemReturnUrlRef.current = undefined;
+    updateBrowserPath(
+      returnPath && !returnPath.startsWith("/browse/")
+        ? returnPath
+        : projectRoutePath(selectedProject.key, projectTab),
+    );
   }
 
   function handleGlobalSearchChange(value: string) {
@@ -612,13 +881,13 @@ export function App() {
       value.trim() &&
       (section === "DASHBOARD" || section === "RESOURCES")
     ) {
-      setSection("ALL_TASKS");
+      navigate("ALL_TASKS");
     }
   }
 
   function openMobileSearch() {
     if (section === "DASHBOARD") {
-      setSection("ALL_TASKS");
+      navigate("ALL_TASKS");
     }
     setMobileSearchOpen(true);
   }
@@ -730,6 +999,18 @@ export function App() {
 
   async function handleCreateWorkItem(input: QuickCreateInput): Promise<boolean> {
     const destination = createDialog?.destination;
+    const targetProject = state.projects.find(
+      (project) => project.id === input.projectId,
+    );
+    const predictedSequence = targetProject
+      ? targetProject.nextWorkItemSequence ??
+        Math.max(
+          0,
+          ...state.workItems
+            .filter((item) => item.projectId === targetProject.id)
+            .map((item) => item.sequence),
+        ) + 1
+      : undefined;
     const createdWorkItemId = `work-item-${globalThis.crypto?.randomUUID?.() ?? Date.now()}`;
     const success = await execute(
       {
@@ -748,9 +1029,17 @@ export function App() {
       setCreateDialog(undefined);
       setSelectedProjectId(input.projectId);
       setSection("PROJECT");
-      if (createDialog?.parentId) {
+      if (createDialog?.parentId && targetProject && predictedSequence) {
         setSelectedTaskDirty(false);
         setSelectedWorkItemId(createdWorkItemId);
+        updateBrowserPath(
+          workItemRoutePath(
+            `${targetProject.key}-${predictedSequence}`,
+            taskPanelAvailable ? taskViewMode : "DIALOG",
+          ),
+        );
+      } else if (targetProject) {
+        updateBrowserPath(projectRoutePath(targetProject.key, projectTab));
       }
     }
     return success;
@@ -760,21 +1049,101 @@ export function App() {
     setCreateDialog({ parentId, typeId });
   }
 
+  function getBoardMoveValidation(
+    itemId: EntityId,
+    destination: BoardMoveDestination,
+  ): BoardMoveValidation {
+    const item = state.workItems.find((candidate) => candidate.id === itemId);
+    if (!item) {
+      return {
+        allowed: false,
+        reason: "Задача больше недоступна. Обновите доску.",
+        state: "BLOCKED",
+      };
+    }
+    const destinationStatusIds =
+      destination.statusIds ??
+      (destination.statusId ? [destination.statusId] : []);
+    if (destinationStatusIds.length === 0) {
+      return {
+        allowed: false,
+        reason: `Колонка «${destination.columnName ?? "Без статуса"}» не связана со статусом workflow.`,
+        state: "BLOCKED",
+      };
+    }
+    if (destinationStatusIds.includes(item.statusId)) {
+      return {
+        allowed: true,
+        state:
+          destination.planningBucket === item.planningBucket
+            ? "CURRENT"
+            : "ALLOWED",
+      };
+    }
+    if (!canTransition) {
+      return {
+        allowed: false,
+        reason: "У вашей роли нет права менять статус задачи.",
+        state: "BLOCKED",
+      };
+    }
+
+    const transitions = getAvailableTransitionsForItem(
+      state,
+      item,
+      currentUser.id,
+    );
+    if (
+      transitions.some((transition) =>
+        destinationStatusIds.includes(transition.toStatusId),
+      )
+    ) {
+      return { allowed: true, state: "ALLOWED" };
+    }
+
+    const currentStatus = state.workflowStatuses.find(
+      (status) => status.id === item.statusId,
+    );
+    const availableStatusNames = transitions
+      .map(
+        (transition) =>
+          state.workflowStatuses.find(
+            (status) => status.id === transition.toStatusId,
+          )?.name,
+      )
+      .filter((name): name is string => Boolean(name));
+    return {
+      allowed: false,
+      reason: `Из статуса «${currentStatus?.name ?? "Текущий"}» нельзя перейти в колонку «${destination.columnName ?? "Выбранная"}». ${
+        availableStatusNames.length > 0
+          ? `Доступно: ${availableStatusNames.join(", ")}.`
+          : "Доступных переходов нет."
+      }`,
+      state: "BLOCKED",
+    };
+  }
+
   function handleBoardMove(itemId: EntityId, destination: BoardMoveDestination) {
     const item = state.workItems.find((candidate) => candidate.id === itemId);
     if (!item) return;
     const commands: DomainCommand[] = [];
+    const destinationStatusIds =
+      destination.statusIds ??
+      (destination.statusId ? [destination.statusId] : []);
 
-    if (destination.statusId && destination.statusId !== item.statusId) {
+    if (!destinationStatusIds.includes(item.statusId)) {
       const transition = getAvailableTransitionsForItem(
         state,
         item,
         currentUser.id,
-      ).find((candidate) => candidate.toStatusId === destination.statusId);
+      ).find((candidate) =>
+        destinationStatusIds.includes(candidate.toStatusId),
+      );
       if (!transition) {
+        const validation = getBoardMoveValidation(itemId, destination);
         showNotice(
-          "Такой переход не разрешен workflow. Откройте карточку и выберите доступное действие.",
-          "danger",
+          validation.reason ?? "Такой переход не разрешён workflow.",
+          "warning",
         );
         return;
       }
@@ -869,6 +1238,26 @@ export function App() {
     );
   }
 
+  async function moveSelectedWorkItem(input: MoveWorkItemInput): Promise<boolean> {
+    if (!selectedItem) return false;
+    const success = await execute(
+      {
+        type: "MOVE_WORK_ITEM",
+        actorId: currentUser.id,
+        workItemId: selectedItem.id,
+        input,
+      },
+      "Задача перенесена в другой проект.",
+    );
+    if (success) {
+      setSelectedProjectId(input.projectId);
+      setSelectedStageId("ALL");
+      setSection("PROJECT");
+      setMoveDialogOpen(false);
+    }
+    return success;
+  }
+
   async function archiveSelectedItem() {
     if (!selectedItem) return;
     if (!window.confirm(`Архивировать ${getWorkItemKey(state, selectedItem)}?`)) return;
@@ -881,8 +1270,7 @@ export function App() {
       "Рабочий элемент архивирован.",
     );
     if (success) {
-      setSelectedTaskDirty(false);
-      setSelectedWorkItemId(undefined);
+      closeSelectedWorkItem();
     }
   }
 
@@ -899,7 +1287,7 @@ export function App() {
         summary: input.summary ?? null,
         targetDate: input.targetDate ?? null,
       };
-      return execute(
+      const saved = await execute(
         {
           type: "UPDATE_PROJECT",
           actorId: currentUser.id,
@@ -908,6 +1296,12 @@ export function App() {
         },
         "Проект обновлен.",
       );
+      if (saved && selectedProject.id === projectDialog.projectId) {
+        updateBrowserPath(projectRoutePath(input.key, projectTab), {
+          replace: true,
+        });
+      }
+      return saved;
     }
 
     const workspace = state.workspaces[0];
@@ -933,6 +1327,7 @@ export function App() {
       setSelectedWorkItemId(undefined);
       setProjectTab("OVERVIEW");
       setSection("PROJECT");
+      updateBrowserPath(projectRoutePath(input.key, "OVERVIEW"));
     }
     return saved;
   }
@@ -947,6 +1342,7 @@ export function App() {
       )
     ) {
       setSection("PROJECTS");
+      updateBrowserPath(sectionRoutePath("PROJECTS"));
     }
   }
 
@@ -1015,6 +1411,7 @@ export function App() {
     setTaskPanelWidth(DEFAULT_TASK_PANEL_WIDTH);
     setFilters(EMPTY_FILTERS);
     setSearch("");
+    updateBrowserPath(sectionRoutePath("DASHBOARD"), { replace: true });
   }
 
   function handleReset() {
@@ -1032,6 +1429,7 @@ export function App() {
     setProjectTab("BOARD");
     setFilters(EMPTY_FILTERS);
     setSearch("");
+    updateBrowserPath(sectionRoutePath("DASHBOARD"), { replace: true });
   }
 
   const dialogProject =
@@ -1045,16 +1443,16 @@ export function App() {
 
   if (dataMode === "SHARED" && !isReady) {
     return (
-      <main className="preprod-connection" aria-live="polite">
-        <div className="preprod-connection__card">
-          <span className="preprod-connection__mark" aria-hidden="true">INF</span>
-          <h1>Подключение к общему PREPROD</h1>
+      <main className="workspace-connection" aria-live="polite">
+        <div className="workspace-connection__card">
+          <span className="workspace-connection__mark" aria-hidden="true">INF</span>
+          <h1>Подключение к рабочей области</h1>
           <p>
             {syncStatus === "OFFLINE"
               ? "Сервер сейчас недоступен. Приложение повторит подключение автоматически; локальные демо-данные не используются."
               : "Загружаем актуальное состояние рабочей области с сервера."}
           </p>
-          <div className="preprod-connection__progress" aria-hidden="true" />
+          <div className="workspace-connection__progress" aria-hidden="true" />
         </div>
       </main>
     );
@@ -1068,18 +1466,6 @@ export function App() {
       data-task-detail-mode={selectedView ? effectiveTaskViewMode : undefined}
       style={{ "--task-panel-width": `${taskPanelWidth}px` } as CSSProperties}
     >
-      {dataMode === "SHARED" ? (
-        <div className="app-sync-status" data-status={syncStatus} role="status">
-          <span aria-hidden="true" />
-          {syncStatus === "CONNECTING"
-            ? "Подключение к PREPROD"
-            : syncStatus === "SYNCING"
-              ? "Синхронизация"
-              : syncStatus === "OFFLINE"
-                ? "PREPROD недоступен"
-                : "Общий PREPROD"}
-        </div>
-      ) : null}
       <AppSidebar
         currentRole={currentRole}
         currentUser={currentUser}
@@ -1184,7 +1570,7 @@ export function App() {
               onCreate={() => setCreateDialog({})}
               onOpenSidebar={() => setMobileSidebarOpen(true)}
               onSearchChange={setSearch}
-              onTabChange={setProjectTab}
+              onTabChange={changeProjectTab}
               project={selectedProject}
               search={search}
               searchInputRef={searchInputRef}
@@ -1227,9 +1613,11 @@ export function App() {
                 <BoardView
                   canEdit={canEditInProject}
                   columns={state.boardColumns}
+                  getMoveValidation={getBoardMoveValidation}
                   views={activeBoardViews}
                   selectedItemId={selectedWorkItemId}
                   onCreateInColumn={(destination) => setCreateDialog({ destination })}
+                  onInvalidMove={(reason) => showNotice(reason, "warning")}
                   onMove={handleBoardMove}
                   onOpenItem={openWorkItem}
                 />
@@ -1405,6 +1793,14 @@ export function App() {
           canComment={canComment && selectedItemIsMutable}
           canEdit={canEdit && selectedItemIsMutable}
           canManageWorklogs={canManageWorklogs && selectedItemIsMutable}
+          canMove={
+            canEdit &&
+            canCreate &&
+            selectedItemIsMutable &&
+            activeProjects.some(
+              (project) => project.id !== selectedView.item.projectId,
+            )
+          }
           canTrackTime={canTrackTime && selectedItemIsMutable}
           comments={state.comments.filter(
             (comment) => comment.workItemId === selectedView.item.id,
@@ -1432,24 +1828,23 @@ export function App() {
           returnFocusRef={workItemReturnFocusRef}
           stages={state.stages}
           types={state.workItemTypes}
-          users={state.users}
+          users={workspaceUserRecords.map(({ user }) => user)}
           view={selectedView}
-          onAddComment={(body) =>
+          onAddComment={(input) =>
             execute(
               {
                 type: "ADD_COMMENT",
                 actorId: currentUser.id,
                 workItemId: selectedView.item.id,
-                body,
+                ...input,
               },
-              "Комментарий добавлен.",
+              input.parentCommentId
+                ? "Ответ добавлен."
+                : "Комментарий добавлен.",
             )
           }
           onArchive={archiveSelectedItem}
-          onDismiss={() => {
-            setSelectedTaskDirty(false);
-            setSelectedWorkItemId(undefined);
-          }}
+          onDismiss={closeSelectedWorkItem}
           onDirtyChange={setSelectedTaskDirty}
           onDeleteWorklog={(worklogId) =>
             execute(
@@ -1478,7 +1873,8 @@ export function App() {
               "Время записано.",
             )
           }
-          onModeChange={setTaskViewMode}
+          onModeChange={changeTaskViewMode}
+          onMove={() => setMoveDialogOpen(true)}
           onOpenRelatedItem={openWorkItem}
           onPanelWidthChange={setTaskPanelWidth}
           onSave={saveWorkItem}
@@ -1528,6 +1924,15 @@ export function App() {
             worklogs={state.worklogs}
           />
         </Suspense>
+      ) : null}
+
+      {moveDialogOpen && selectedItem ? (
+        <MoveWorkItemDialog
+          state={state}
+          workItemId={selectedItem.id}
+          onDismiss={() => setMoveDialogOpen(false)}
+          onMove={moveSelectedWorkItem}
+        />
       ) : null}
 
       {createDialog ? (
@@ -1580,7 +1985,15 @@ export function App() {
       ) : null}
 
       {notice ? (
-        <div className="app-notice" data-tone={notice.tone} role="status">
+        <div
+          className="app-notice"
+          data-tone={notice.tone}
+          role={
+            notice.tone === "danger" || notice.tone === "warning"
+              ? "alert"
+              : "status"
+          }
+        >
           {noticeIcon(notice.tone)}
           <span>{notice.message}</span>
           <IconButton label="Закрыть сообщение" size="sm" onClick={dismissNotice}>

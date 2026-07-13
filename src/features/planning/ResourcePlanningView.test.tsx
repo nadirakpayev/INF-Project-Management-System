@@ -10,6 +10,32 @@ const state = createSeedState(new Date("2026-07-13T09:00:00.000Z"));
 afterEach(cleanup);
 
 describe("ResourcePlanningView scopes", () => {
+  it("открывает карточки обычным кликом и оставляет адрес задачи настоящей ссылкой", async () => {
+    const onOpenWorkItem = vi.fn();
+    const view = render(
+      <ResourcePlanningView
+        canSchedule
+        initialRangeWeeks={2}
+        scope={{ kind: "WORKSPACE", workspaceId: SEED_IDS.workspace }}
+        state={state}
+        today="2026-07-13"
+        onOpenWorkItem={onOpenWorkItem}
+        onScheduleWorkItem={vi.fn()}
+      />,
+    );
+    const ui = within(view.container);
+    const taskLink = ui.getAllByRole("link", {
+      name: /открыть задачу/,
+    })[0]!;
+
+    expect(taskLink.getAttribute("href")).toMatch(/^\/browse\/[A-Z]+-\d+$/);
+
+    await userEvent.click(taskLink);
+
+    expect(onOpenWorkItem).toHaveBeenCalledOnce();
+    expect(onOpenWorkItem).toHaveBeenCalledWith(expect.any(String));
+  });
+
   it("показывает общий сквозной план с проектным фильтром и двухнедельным диапазоном", () => {
     const view = render(
       <ResourcePlanningView

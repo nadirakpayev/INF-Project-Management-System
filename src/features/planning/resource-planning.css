@@ -326,7 +326,9 @@
   gap: 4px;
   padding: 9px 7px 9px 10px;
   color: var(--text);
+  cursor: pointer;
   text-align: left;
+  text-decoration: none;
 }
 
 .resource-pool-item__main > span:first-child {
@@ -637,6 +639,7 @@
   color: var(--text);
   cursor: grab;
   text-align: left;
+  text-decoration: none;
   touch-action: none;
   box-shadow: 0 1px 2px rgb(23 43 77 / 7%);
 }

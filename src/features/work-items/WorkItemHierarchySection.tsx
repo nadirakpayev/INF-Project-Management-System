@@ -1,11 +1,15 @@
 import { useId } from "react";
-import type { CSSProperties } from "react";
+import type { CSSProperties, MouseEvent } from "react";
 import ChevronRight from "lucide-react/dist/esm/icons/chevron-right.mjs";
 import CornerDownRight from "lucide-react/dist/esm/icons/corner-down-right.mjs";
 import GitBranch from "lucide-react/dist/esm/icons/git-branch.mjs";
 import ListTree from "lucide-react/dist/esm/icons/list-tree.mjs";
 import Plus from "lucide-react/dist/esm/icons/plus.mjs";
 
+import {
+  shouldHandleClientNavigation,
+  workItemRoutePath,
+} from "../../app/routes";
 import { Button } from "../../components/ui/Button";
 import type {
   EntityId,
@@ -52,6 +56,15 @@ function getChildCountCopy(count: number, label: string) {
     return `${count} дочерние`;
   }
   return `${count} дочерних`;
+}
+
+function handleWorkItemClick(
+  event: MouseEvent<HTMLAnchorElement>,
+  onOpen: () => void,
+) {
+  if (!shouldHandleClientNavigation(event)) return;
+  event.preventDefault();
+  onOpen();
 }
 
 export function WorkItemHierarchySection({
@@ -107,15 +120,17 @@ export function WorkItemHierarchySection({
                   {index > 0 ? (
                     <ChevronRight size={14} strokeWidth={1.8} aria-hidden="true" />
                   ) : null}
-                  <button
-                    type="button"
+                  <a
+                    href={workItemRoutePath(ancestor.key)}
                     title={`${ancestor.key}: ${ancestor.title}`}
-                    onClick={() => onOpenItem(ancestor.id)}
+                    onClick={(event) =>
+                      handleWorkItemClick(event, () => onOpenItem(ancestor.id))
+                    }
                   >
                     <WorkItemTypeIcon type={ancestor.type} size={14} />
                     <span>{ancestor.key}</span>
                     <strong>{ancestor.title}</strong>
-                  </button>
+                  </a>
                 </li>
               ))}
             </ol>
@@ -164,11 +179,13 @@ export function WorkItemHierarchySection({
 
                   return (
                     <li key={child.id}>
-                      <button
-                        type="button"
+                      <a
                         className="work-item-hierarchy__row"
+                        href={workItemRoutePath(child.key)}
                         aria-label={`Открыть ${child.key}: ${child.title}`}
-                        onClick={() => onOpenItem(child.id)}
+                        onClick={(event) =>
+                          handleWorkItemClick(event, () => onOpenItem(child.id))
+                        }
                       >
                         <span className="work-item-hierarchy__row-icon">
                           <WorkItemTypeIcon type={child.type} size={16} />
@@ -212,7 +229,7 @@ export function WorkItemHierarchySection({
                           strokeWidth={1.9}
                           aria-hidden="true"
                         />
-                      </button>
+                      </a>
                     </li>
                   );
                 })}

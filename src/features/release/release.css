@@ -226,6 +226,7 @@
   color: var(--text);
   font-size: var(--font-size-12);
   text-align: left;
+  text-decoration: none;
   transition: background-color var(--motion-fast) var(--ease-standard);
 }
 
@@ -332,7 +333,7 @@
   white-space: nowrap;
 }
 
-.release-attention__list > button {
+.release-attention__list > :is(button, a) {
   display: grid;
   width: 100%;
   min-height: 62px;
@@ -345,18 +346,19 @@
   background: var(--surface);
   color: var(--text);
   text-align: left;
+  text-decoration: none;
 }
 
-.release-attention__list > button:last-child {
+.release-attention__list > :is(button, a):last-child {
   border-bottom: 0;
 }
 
-.release-attention__list > button:hover:not(:disabled),
-.release-workload__risk-list > button:hover:not(:disabled) {
+.release-attention__list > :is(button, a):hover:not(:disabled),
+.release-workload__risk-list > :is(button, a):hover:not(:disabled) {
   background: var(--surface-hover);
 }
 
-.release-attention__list button > span:nth-child(2) {
+.release-attention__list :is(button, a) > span:nth-child(2) {
   display: grid;
   min-width: 0;
 }
@@ -391,7 +393,7 @@
   box-shadow: 0 0 0 3px var(--warning-soft);
 }
 
-.release-attention__list button[data-severity="danger"] .release-signal-dot {
+.release-attention__list :is(button, a)[data-severity="danger"] .release-signal-dot {
   background: var(--danger);
   box-shadow: 0 0 0 3px var(--danger-soft);
 }
@@ -413,7 +415,7 @@
   border-top: 1px solid var(--border);
 }
 
-.release-activity__list button {
+.release-activity__list :is(button, a) {
   display: grid;
   min-width: 0;
   padding: 0;
@@ -422,21 +424,22 @@
   color: var(--text-muted);
   font-size: var(--font-size-11);
   text-align: left;
+  text-decoration: none;
 }
 
-.release-activity__list button > span,
-.release-activity__list button > small {
+.release-activity__list :is(button, a) > span,
+.release-activity__list :is(button, a) > small {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.release-activity__list button strong {
+.release-activity__list :is(button, a) strong {
   color: var(--text);
   font-weight: var(--font-weight-semibold);
 }
 
-.release-activity__list button > small {
+.release-activity__list :is(button, a) > small {
   margin-top: 2px;
   color: var(--text);
 }
@@ -744,6 +747,7 @@
   background: rgb(255 255 255 / 90%);
   color: var(--text-muted);
   transform: translateX(-5px);
+  text-decoration: none;
 }
 
 .release-timeline-item[data-edge="true"] {
@@ -990,7 +994,7 @@
   font-weight: var(--font-weight-medium);
 }
 
-.release-workload__risk-list > button {
+.release-workload__risk-list > :is(button, a) {
   display: grid;
   width: 100%;
   gap: 7px;
@@ -1000,9 +1004,10 @@
   background: var(--surface);
   color: var(--text);
   text-align: left;
+  text-decoration: none;
 }
 
-.release-workload__risk-list > button:last-child {
+.release-workload__risk-list > :is(button, a):last-child {
   border-bottom: 0;
 }
 

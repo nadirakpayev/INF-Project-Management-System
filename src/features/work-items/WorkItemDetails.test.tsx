@@ -7,10 +7,12 @@ import type { TaskViewMode } from "../../app/preferences";
 import { createSeedState } from "../../data/seed";
 import type { ActionResult } from "../../domain/action-result";
 import type { LogWorkInput } from "../../domain/commands";
+import type { Comment } from "../../domain/types";
 import { getAvailableTransitionsForItem } from "../../domain/workflow";
 import { buildWorkItemView, type WorkItemView } from "./view-model";
 import {
   WorkItemDetails,
+  type AddCommentInput,
   type WorkItemUpdateInput,
 } from "./WorkItemDetails";
 
@@ -22,9 +24,10 @@ afterEach(cleanup);
 
 interface HarnessProps {
   canEdit?: boolean;
+  comments?: Comment[];
   initialMode?: TaskViewMode;
   itemView?: WorkItemView;
-  onAddComment?: (body: string) => ActionResult;
+  onAddComment?: (input: AddCommentInput) => ActionResult;
   onDismiss?: () => void;
   onModeChange?: (mode: TaskViewMode) => void;
   onLogWork?: (input: LogWorkInput) => boolean;
@@ -34,6 +37,7 @@ interface HarnessProps {
 
 function Harness({
   canEdit = true,
+  comments = state.comments.filter((comment) => comment.workItemId === item.id),
   initialMode = "PANEL",
   itemView = view,
   onAddComment = vi.fn(() => true),
@@ -54,8 +58,9 @@ function Harness({
       canComment
       canEdit={canEdit}
       canManageWorklogs={canEdit}
+      canMove={canEdit}
       canTrackTime={canEdit}
-      comments={state.comments.filter((comment) => comment.workItemId === item.id)}
+      comments={comments}
       currentUserId={state.currentUserId}
       hierarchyAncestors={[]}
       hierarchyChildren={[]}
@@ -80,6 +85,7 @@ function Harness({
         onModeChange(nextMode);
         setMode(nextMode);
       }}
+      onMove={vi.fn()}
       onOpenRelatedItem={vi.fn()}
       onPanelWidthChange={vi.fn()}
       onSave={onSave}
@@ -177,6 +183,21 @@ describe("work item details release 0.4", () => {
     expect(onDismiss).toHaveBeenCalledOnce();
   });
 
+  it("оставляет Escape верхнему модальному окну поверх боковой задачи", () => {
+    const onDismiss = vi.fn();
+    render(<Harness onDismiss={onDismiss} />);
+    const nestedDialog = document.createElement("dialog");
+    nestedDialog.setAttribute("open", "");
+    document.body.append(nestedDialog);
+
+    fireEvent.keyDown(nestedDialog, { key: "Escape" });
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    nestedDialog.remove();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onDismiss).toHaveBeenCalledOnce();
+  });
+
   it("сохраняет поля по Ctrl+Enter, а комментарий — своим сочетанием", async () => {
     const onSave = vi.fn(() => true);
     const onAddComment = vi.fn(() => true);
@@ -190,8 +211,74 @@ describe("work item details release 0.4", () => {
     const comment = screen.getByRole("textbox", { name: "Новый комментарий" });
     fireEvent.change(comment, { target: { value: "Комментарий с клавиатуры" } });
     fireEvent.keyDown(comment, { key: "Enter", ctrlKey: true });
-    expect(onAddComment).toHaveBeenCalledWith("Комментарий с клавиатуры");
+    expect(onAddComment).toHaveBeenCalledWith({
+      body: "Комментарий с клавиатуры",
+    });
     await waitFor(() => expect(comment).toHaveValue(""));
+  });
+
+  it("отвечает в корневой тред и семантически упоминает автора ответа", async () => {
+    const user = userEvent.setup();
+    const onAddComment = vi.fn(() => true);
+    const [rootAuthor, replyAuthor] = state.users.filter(
+      (candidate) => candidate.id !== state.currentUserId && candidate.status === "ACTIVE",
+    );
+    expect(rootAuthor).toBeDefined();
+    expect(replyAuthor).toBeDefined();
+    const comments: Comment[] = [
+      {
+        id: "comment-root",
+        authorId: rootAuthor!.id,
+        body: "Корневой комментарий",
+        createdAt: "2026-07-13T09:00:00.000Z",
+        updatedAt: "2026-07-13T09:00:00.000Z",
+        workItemId: item.id,
+      },
+      {
+        id: "comment-reply",
+        authorId: replyAuthor!.id,
+        body: "Ответ в треде",
+        createdAt: "2026-07-13T10:00:00.000Z",
+        updatedAt: "2026-07-13T10:00:00.000Z",
+        parentCommentId: "comment-root",
+        workItemId: item.id,
+      },
+    ];
+    render(
+      <Harness
+        comments={comments}
+        onAddComment={onAddComment}
+      />,
+    );
+
+    await user.click(screen.getAllByRole("button", { name: "Ответить" })[1]!);
+    expect(document.querySelector(".comment-reply-context")).toHaveTextContent(
+      `Ответ для ${replyAuthor!.displayName}`,
+    );
+    const editor = screen.getByRole("textbox", { name: "Ответ на комментарий" });
+    expect(editor).toHaveValue(`@${replyAuthor!.displayName} `);
+    await user.click(screen.getAllByRole("button", { name: "Ответить" })[0]!);
+    expect(editor).toHaveValue(`@${rootAuthor!.displayName} `);
+    await user.click(
+      document.querySelector<HTMLButtonElement>(
+        ".comment-reply-context button",
+      )!,
+    );
+    expect(
+      screen.getByRole("textbox", { name: "Новый комментарий" }),
+    ).toHaveValue("");
+    await user.click(screen.getAllByRole("button", { name: "Ответить" })[1]!);
+    await user.type(editor, "проверьте, пожалуйста");
+    await user.click(screen.getByRole("button", { name: "Отправить ответ" }));
+
+    const token = `@${replyAuthor!.displayName}`;
+    expect(onAddComment).toHaveBeenCalledWith({
+      body: `${token} проверьте, пожалуйста`,
+      mentions: [
+        { userId: replyAuthor!.id, start: 0, end: token.length },
+      ],
+      parentCommentId: "comment-root",
+    });
   });
 
   it("принимает удалённое изменение нетронутого поля и сохраняет локальную правку", async () => {

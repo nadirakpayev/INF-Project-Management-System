@@ -1,0 +1,47 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  parseAppRoute,
+  projectRoutePath,
+  shouldHandleClientNavigation,
+  workItemRoutePath,
+} from "./routes";
+
+describe("app routes", () => {
+  it("parses sections, project tabs and Jira-like work item routes", () => {
+    expect(parseAppRoute("/resources")).toEqual({ section: "RESOURCES" });
+    expect(parseAppRoute("/projects/PM/timeline")).toEqual({
+      section: "PROJECT",
+      projectKey: "PM",
+      projectTab: "TIMELINE",
+    });
+    expect(parseAppRoute("/browse/PM-7", "?view=dialog")).toEqual({
+      section: "PROJECT",
+      taskViewMode: "DIALOG",
+      workItemKey: "PM-7",
+    });
+  });
+
+  it("serializes encoded stable links", () => {
+    expect(projectRoutePath("INF PM", "WORKLOAD")).toBe(
+      "/projects/INF%20PM/resources",
+    );
+    expect(workItemRoutePath("PM-7", "PANEL")).toBe(
+      "/browse/PM-7?view=panel",
+    );
+  });
+
+  it("intercepts only an unmodified primary click", () => {
+    const click = {
+      altKey: false,
+      button: 0,
+      ctrlKey: false,
+      defaultPrevented: false,
+      metaKey: false,
+      shiftKey: false,
+    };
+    expect(shouldHandleClientNavigation(click)).toBe(true);
+    expect(shouldHandleClientNavigation({ ...click, ctrlKey: true })).toBe(false);
+    expect(shouldHandleClientNavigation({ ...click, button: 1 })).toBe(false);
+  });
+});

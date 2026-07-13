@@ -7,7 +7,9 @@ import {
   useSensor,
   useSensors,
   type DragEndEvent,
+  type DragStartEvent,
 } from "@dnd-kit/core";
+import LockKeyhole from "lucide-react/dist/esm/icons/lock-keyhole.mjs";
 import Plus from "lucide-react/dist/esm/icons/plus.mjs";
 import { useState } from "react";
 
@@ -18,8 +20,16 @@ import { WorkItemCard } from "./WorkItemCard";
 import type { WorkItemView } from "./view-model";
 
 export interface BoardMoveDestination {
+  columnName?: string;
   planningBucket: PlanningBucket;
   statusId?: EntityId;
+  statusIds?: EntityId[];
+}
+
+export interface BoardMoveValidation {
+  allowed: boolean;
+  reason?: string;
+  state: "ALLOWED" | "BLOCKED" | "CURRENT";
 }
 
 interface ColumnView {
@@ -33,6 +43,11 @@ interface BoardViewProps {
   canEdit: boolean;
   columns: BoardColumn[];
   onCreateInColumn: (destination: BoardMoveDestination) => void;
+  getMoveValidation: (
+    workItemId: EntityId,
+    destination: BoardMoveDestination,
+  ) => BoardMoveValidation;
+  onInvalidMove?: (reason: string) => void;
   onMove: (workItemId: EntityId, destination: BoardMoveDestination) => void;
   onOpenItem: (workItemId: EntityId) => void;
   selectedItemId?: EntityId;
@@ -44,6 +59,7 @@ function DroppableColumn({
   column,
   onCreate,
   onOpenItem,
+  dropState,
   selectedItemId,
 }: {
   canEdit: boolean;
@@ -51,6 +67,7 @@ function DroppableColumn({
   onCreate: () => void;
   onOpenItem: (id: EntityId) => void;
   selectedItemId?: EntityId;
+  dropState?: BoardMoveValidation["state"];
 }) {
   const { isOver, setNodeRef } = useDroppable({ id: column.id });
 
@@ -59,6 +76,7 @@ function DroppableColumn({
       ref={setNodeRef}
       className="board-column"
       data-over={isOver}
+      data-drop-state={dropState}
       aria-label={`${column.name}: ${column.views.length}`}
     >
       <header className="board-column__header">
@@ -70,12 +88,18 @@ function DroppableColumn({
           label={`Создать в колонке «${column.name}»`}
           size="sm"
           onClick={onCreate}
-          disabled={!canEdit}
+          disabled={!canEdit || column.mappedStatusIds.length === 0}
         >
           <Plus size={16} />
         </IconButton>
       </header>
       <div className="board-column__items">
+        {dropState === "BLOCKED" && isOver ? (
+          <div className="board-column__blocked" aria-hidden="true">
+            <LockKeyhole size={15} />
+            Переход недоступен
+          </div>
+        ) : null}
         {column.views.map((view) => (
           <WorkItemCard
             key={view.item.id}
@@ -90,7 +114,7 @@ function DroppableColumn({
             className="board-column__empty"
             type="button"
             onClick={onCreate}
-            disabled={!canEdit}
+            disabled={!canEdit || column.mappedStatusIds.length === 0}
           >
             Здесь пока нет задач
             {canEdit ? <span>Создать первую</span> : null}
@@ -104,7 +128,9 @@ function DroppableColumn({
 export function BoardView({
   canEdit,
   columns,
+  getMoveValidation,
   onCreateInColumn,
+  onInvalidMove,
   onMove,
   onOpenItem,
   selectedItemId,
@@ -114,6 +140,8 @@ export function BoardView({
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor),
   );
+  const [activeItemId, setActiveItemId] = useState<EntityId>();
+  const [moveFeedback, setMoveFeedback] = useState<string>();
 
   const orderedColumns = columns.toSorted((left, right) => left.order - right.order);
   const columnViews: ColumnView[] = orderedColumns.map((column) => ({
@@ -136,22 +164,43 @@ export function BoardView({
 
   function destinationFor(column: ColumnView): BoardMoveDestination {
     return {
+      columnName: column.name,
       planningBucket: "ACTIVE",
       statusId: column.mappedStatusIds[0],
+      statusIds: column.mappedStatusIds,
     };
+  }
+
+  function handleDragStart(event: DragStartEvent) {
+    setActiveItemId(String(event.active.id));
+    setMoveFeedback(undefined);
   }
 
   function handleDragEnd(event: DragEndEvent) {
     if (!event.over || !canEdit) {
+      setActiveItemId(undefined);
       return;
     }
     const destinationColumn = columnViews.find(
       (column) => column.id === event.over?.id,
     );
     if (!destinationColumn) {
+      setActiveItemId(undefined);
       return;
     }
-    onMove(String(event.active.id), destinationFor(destinationColumn));
+    const itemId = String(event.active.id);
+    const destination = destinationFor(destinationColumn);
+    const validation = getMoveValidation(itemId, destination);
+    setActiveItemId(undefined);
+    if (!validation.allowed) {
+      const reason =
+        validation.reason ?? "Этот переход недоступен из текущего статуса.";
+      setMoveFeedback(reason);
+      onInvalidMove?.(reason);
+      return;
+    }
+    setMoveFeedback(undefined);
+    onMove(itemId, destination);
   }
 
   return (
@@ -172,7 +221,23 @@ export function BoardView({
         variant="compact"
       />
 
-      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+      {moveFeedback ? (
+        <div className="board-move-feedback" role="alert">
+          <LockKeyhole size={15} aria-hidden="true" />
+          <span>{moveFeedback}</span>
+          <button type="button" onClick={() => setMoveFeedback(undefined)}>
+            Понятно
+          </button>
+        </div>
+      ) : null}
+
+      <DndContext
+        sensors={sensors}
+        collisionDetection={closestCenter}
+        onDragStart={handleDragStart}
+        onDragCancel={() => setActiveItemId(undefined)}
+        onDragEnd={handleDragEnd}
+      >
         <div className="board-grid">
           {columnViews.map((column) => (
             <div
@@ -183,6 +248,14 @@ export function BoardView({
               <DroppableColumn
                 canEdit={canEdit}
                 column={column}
+                dropState={
+                  activeItemId
+                    ? getMoveValidation(
+                        activeItemId,
+                        destinationFor(column),
+                      ).state
+                    : undefined
+                }
                 selectedItemId={selectedItemId}
                 onCreate={() => onCreateInColumn(destinationFor(column))}
                 onOpenItem={onOpenItem}

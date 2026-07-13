@@ -8,7 +8,13 @@ import Search from "lucide-react/dist/esm/icons/search.mjs";
 import Settings from "lucide-react/dist/esm/icons/settings.mjs";
 import SquareCheckBig from "lucide-react/dist/esm/icons/square-check-big.mjs";
 import UsersRound from "lucide-react/dist/esm/icons/users-round.mjs";
+import type { MouseEvent } from "react";
 
+import {
+  projectRoutePath,
+  sectionRoutePath,
+  shouldHandleClientNavigation,
+} from "../../app/routes";
 import { Avatar } from "../../components/ui/Avatar";
 import { IconButton } from "../../components/ui/IconButton";
 import { VisualSelect } from "../../components/ui/VisualSelect";
@@ -21,6 +27,15 @@ import type {
 } from "../../domain/types";
 
 export type { AppSection } from "../../app/preferences";
+
+function handleRouteClick(
+  event: MouseEvent<HTMLAnchorElement>,
+  navigate: () => void,
+) {
+  if (!shouldHandleClientNavigation(event)) return;
+  event.preventDefault();
+  navigate();
+}
 
 interface AppSidebarProps {
   currentRole: WorkspaceRole;
@@ -66,79 +81,93 @@ export function AppSidebar({
       aria-hidden={interactionLocked || undefined}
       inert={interactionLocked}
     >
-      <button
+      <a
         className="brand"
-        type="button"
-        onClick={() => onNavigate("DASHBOARD")}
+        href={sectionRoutePath("DASHBOARD")}
+        onClick={(event) =>
+          handleRouteClick(event, () => onNavigate("DASHBOARD"))
+        }
         aria-label="Открыть обзор портфеля"
       >
         <span className="brand__mark" aria-hidden="true">
           i
         </span>
         <span>Inf Project</span>
-      </button>
+      </a>
 
       <nav className="sidebar-nav" aria-label="Разделы">
-        <button
+        <a
           className="sidebar-nav__item"
           data-active={section === "DASHBOARD"}
           aria-current={section === "DASHBOARD" ? "page" : undefined}
-          type="button"
-          onClick={() => onNavigate("DASHBOARD")}
+          href={sectionRoutePath("DASHBOARD")}
+          onClick={(event) =>
+            handleRouteClick(event, () => onNavigate("DASHBOARD"))
+          }
         >
           <LayoutDashboard size={18} strokeWidth={1.8} />
           <span>Обзор</span>
-        </button>
-        <button
+        </a>
+        <a
           className="sidebar-nav__item"
           data-active={section === "MY_WORK"}
           aria-current={section === "MY_WORK" ? "page" : undefined}
-          type="button"
-          onClick={() => onNavigate("MY_WORK")}
+          href={sectionRoutePath("MY_WORK")}
+          onClick={(event) =>
+            handleRouteClick(event, () => onNavigate("MY_WORK"))
+          }
         >
           <SquareCheckBig size={18} strokeWidth={1.8} />
           <span>Моя работа</span>
-        </button>
-        <button
+        </a>
+        <a
           className="sidebar-nav__item"
           data-active={section === "PROJECTS"}
           aria-current={section === "PROJECTS" ? "page" : undefined}
-          type="button"
-          onClick={() => onNavigate("PROJECTS")}
+          href={sectionRoutePath("PROJECTS")}
+          onClick={(event) =>
+            handleRouteClick(event, () => onNavigate("PROJECTS"))
+          }
         >
           <Folder size={18} strokeWidth={1.8} />
           <span>Проекты</span>
-        </button>
-        <button
+        </a>
+        <a
           className="sidebar-nav__item"
           data-active={section === "RESOURCES"}
           aria-current={section === "RESOURCES" ? "page" : undefined}
-          type="button"
-          onClick={() => onNavigate("RESOURCES")}
+          href={sectionRoutePath("RESOURCES")}
+          onClick={(event) =>
+            handleRouteClick(event, () => onNavigate("RESOURCES"))
+          }
         >
           <UsersRound size={18} strokeWidth={1.8} />
           <span>Ресурсы</span>
-        </button>
-        <button
+        </a>
+        <a
           className="sidebar-nav__item"
           data-active={section === "ALL_TASKS"}
           aria-current={section === "ALL_TASKS" ? "page" : undefined}
-          type="button"
-          onClick={() => onNavigate("ALL_TASKS")}
+          href={sectionRoutePath("ALL_TASKS")}
+          onClick={(event) =>
+            handleRouteClick(event, () => onNavigate("ALL_TASKS"))
+          }
         >
           <ListTodo size={18} strokeWidth={1.8} />
           <span>Все задачи</span>
-        </button>
-        <button
+        </a>
+        <a
           className="sidebar-nav__item"
           data-active={section === "SETTINGS"}
           aria-current={section === "SETTINGS" ? "page" : undefined}
-          type="button"
-          onClick={() => onNavigate("SETTINGS")}
+          href={sectionRoutePath("SETTINGS")}
+          onClick={(event) =>
+            handleRouteClick(event, () => onNavigate("SETTINGS"))
+          }
         >
           <Settings size={18} strokeWidth={1.8} />
           <span>Настройки</span>
-        </button>
+        </a>
       </nav>
 
       <div className="sidebar-projects">
@@ -148,7 +177,7 @@ export function AppSidebar({
         </div>
         <div className="sidebar-projects__list">
           {projects.map((project) => (
-            <button
+            <a
               className="sidebar-project"
               data-active={
                 section === "PROJECT" && project.id === selectedProjectId
@@ -159,8 +188,10 @@ export function AppSidebar({
                   : undefined
               }
               key={project.id}
-              type="button"
-              onClick={() => onSelectProject(project.id)}
+              href={projectRoutePath(project.key)}
+              onClick={(event) =>
+                handleRouteClick(event, () => onSelectProject(project.id))
+              }
             >
               <span
                 className="sidebar-project__dot"
@@ -168,7 +199,7 @@ export function AppSidebar({
                 aria-hidden="true"
               />
               <span className="sidebar-project__name">{project.name}</span>
-            </button>
+            </a>
           ))}
         </div>
       </div>
@@ -195,9 +226,17 @@ export function AppSidebar({
           <IconButton label="Сбросить демо-данные" size="sm" onClick={onReset}>
             <RotateCcw size={17} />
           </IconButton>
-          <IconButton label="Открыть настройки" size="sm" onClick={() => onNavigate("SETTINGS")}>
+          <a
+            aria-label="Открыть настройки"
+            className="ui-icon-button ui-icon-button--ghost ui-icon-button--sm"
+            href={sectionRoutePath("SETTINGS")}
+            title="Открыть настройки"
+            onClick={(event) =>
+              handleRouteClick(event, () => onNavigate("SETTINGS"))
+            }
+          >
             <Settings size={17} />
-          </IconButton>
+          </a>
         </div>
       </div>
     </aside>
@@ -256,53 +295,63 @@ export function MobileBottomNav({
 }: MobileBottomNavProps) {
   return (
     <nav className="mobile-bottom-nav" aria-label="Мобильная навигация">
-      <button
-        type="button"
+      <a
+        href={sectionRoutePath("DASHBOARD")}
         data-active={section === "DASHBOARD"}
         aria-current={section === "DASHBOARD" ? "page" : undefined}
-        onClick={() => onNavigate("DASHBOARD")}
+        onClick={(event) =>
+          handleRouteClick(event, () => onNavigate("DASHBOARD"))
+        }
       >
         <LayoutDashboard size={21} />
         <span>Обзор</span>
-      </button>
-      <button
-        type="button"
+      </a>
+      <a
+        href={sectionRoutePath("MY_WORK")}
         data-active={section === "MY_WORK"}
         aria-current={section === "MY_WORK" ? "page" : undefined}
-        onClick={() => onNavigate("MY_WORK")}
+        onClick={(event) =>
+          handleRouteClick(event, () => onNavigate("MY_WORK"))
+        }
       >
         <SquareCheckBig size={21} />
         <span>Моя работа</span>
-      </button>
-      <button
-        type="button"
+      </a>
+      <a
+        href={sectionRoutePath("PROJECTS")}
         data-active={section === "PROJECT" || section === "PROJECTS"}
         aria-current={
           section === "PROJECT" || section === "PROJECTS" ? "page" : undefined
         }
-        onClick={() => onNavigate("PROJECTS")}
+        onClick={(event) =>
+          handleRouteClick(event, () => onNavigate("PROJECTS"))
+        }
       >
         <FolderKanban size={21} />
         <span>Проекты</span>
-      </button>
-      <button
-        type="button"
+      </a>
+      <a
+        href={sectionRoutePath("RESOURCES")}
         data-active={section === "RESOURCES"}
         aria-current={section === "RESOURCES" ? "page" : undefined}
-        onClick={() => onNavigate("RESOURCES")}
+        onClick={(event) =>
+          handleRouteClick(event, () => onNavigate("RESOURCES"))
+        }
       >
         <UsersRound size={21} />
         <span>Ресурсы</span>
-      </button>
-      <button
-        type="button"
+      </a>
+      <a
+        href={sectionRoutePath("ALL_TASKS")}
         data-active={section === "ALL_TASKS"}
         aria-current={section === "ALL_TASKS" ? "page" : undefined}
-        onClick={() => onNavigate("ALL_TASKS")}
+        onClick={(event) =>
+          handleRouteClick(event, () => onNavigate("ALL_TASKS"))
+        }
       >
         <ListTodo size={21} />
         <span>Все задачи</span>
-      </button>
+      </a>
     </nav>
   );
 }

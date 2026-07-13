@@ -21,6 +21,7 @@ const COMMAND_TYPES = [
   "DELETE_STAGE",
   "CREATE_WORK_ITEM",
   "UPDATE_WORK_ITEM",
+  "MOVE_WORK_ITEM",
   "ARCHIVE_WORK_ITEM",
   "TRANSITION_WORK_ITEM",
   "SET_PLANNING_BUCKET",
@@ -427,6 +428,41 @@ function validateUpdateWorkItemInput(input: JsonObject, path: string): void {
   optionalId(input, "directStageId", path, true);
 }
 
+function validateMoveWorkItemInput(input: JsonObject, path: string): void {
+  assertAllowedKeys(
+    input,
+    ["projectId", "typeId", "statusId", "parentId", "directStageId"],
+    path,
+  );
+  requireId(input, "projectId", path);
+  requireId(input, "typeId", path);
+  requireId(input, "statusId", path);
+  optionalId(input, "parentId", path);
+  optionalId(input, "directStageId", path);
+}
+
+function validateCommentMentions(
+  object: JsonObject,
+  key: string,
+  path: string,
+): void {
+  const value = object[key];
+  if (value === undefined) return;
+  if (!Array.isArray(value) || value.length > 50) {
+    throw new ApiInputError(
+      `${path}.${key} должен быть массивом не более чем из 50 упоминаний.`,
+    );
+  }
+  value.forEach((entry, index) => {
+    const mentionPath = `${path}.${key}[${index}]`;
+    const mention = requireObject(entry, mentionPath);
+    assertAllowedKeys(mention, ["userId", "start", "end"], mentionPath);
+    requireId(mention, "userId", mentionPath);
+    requireInteger(mention, "start", mentionPath, 0);
+    requireInteger(mention, "end", mentionPath, 1);
+  });
+}
+
 function validateLogWorkInput(input: JsonObject, path: string): void {
   assertAllowedKeys(
     input,
@@ -556,6 +592,15 @@ function validateCommand(value: unknown, index: number): { command: DomainComman
       validateUpdateWorkItemInput(requireObject(command.input, `${path}.input`), `${path}.input`);
       break;
     }
+    case "MOVE_WORK_ITEM": {
+      actorId = validateActorCommand(command, path, ["workItemId", "input"]);
+      requireId(command, "workItemId", path);
+      validateMoveWorkItemInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
     case "ARCHIVE_WORK_ITEM": {
       actorId = validateActorCommand(command, path, ["workItemId"]);
       requireId(command, "workItemId", path);
@@ -574,10 +619,18 @@ function validateCommand(value: unknown, index: number): { command: DomainComman
       break;
     }
     case "ADD_COMMENT": {
-      actorId = validateActorCommand(command, path, ["workItemId", "body", "commentId"]);
+      actorId = validateActorCommand(command, path, [
+        "workItemId",
+        "body",
+        "commentId",
+        "parentCommentId",
+        "mentions",
+      ]);
       requireId(command, "workItemId", path);
       requireString(command, "body", path);
       optionalId(command, "commentId", path);
+      optionalId(command, "parentCommentId", path);
+      validateCommentMentions(command, "mentions", path);
       break;
     }
     case "LOG_WORK": {

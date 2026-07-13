@@ -119,6 +119,96 @@ describe("shared-state API", () => {
     );
   });
 
+  it("accepts MOVE_WORK_ITEM and preserves the previous task key", async () => {
+    const { app } = createTestApp();
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: {
+        requestId: "request-move-work-item",
+        expectedRevision: 0,
+        commands: [
+          {
+            type: "MOVE_WORK_ITEM",
+            actorId: SEED_IDS.users.alina,
+            workItemId: "work-item-pm-4",
+            input: {
+              projectId: SEED_IDS.projects.mobile,
+              typeId: SEED_IDS.types.task,
+              statusId: SEED_IDS.statuses.todo,
+            },
+          },
+        ],
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(
+      response
+        .json()
+        .state.workItems.find(
+          (item: { id: string }) => item.id === "work-item-pm-4",
+        ),
+    ).toMatchObject({
+      projectId: SEED_IDS.projects.mobile,
+      sequence: 3,
+      previousKeys: ["PM-4"],
+    });
+  });
+
+  it("accepts a reply with a semantic user mention", async () => {
+    const { app, seed } = createTestApp();
+    const maria = seed.users.find(
+      (user) => user.id === SEED_IDS.users.maria,
+    )!;
+    const token = `@${maria.displayName}`;
+    const body = `${token}, посмотрите, пожалуйста.`;
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: {
+        requestId: "request-comment-reply-mention",
+        expectedRevision: 0,
+        commands: [
+          {
+            type: "ADD_COMMENT",
+            actorId: SEED_IDS.users.daniyar,
+            workItemId: "work-item-pm-2",
+            body: "Нужна проверка.",
+            commentId: "comment-api-root",
+          },
+          {
+            type: "ADD_COMMENT",
+            actorId: SEED_IDS.users.daniyar,
+            workItemId: "work-item-pm-2",
+            body,
+            commentId: "comment-api-reply",
+            parentCommentId: "comment-api-root",
+            mentions: [
+              {
+                userId: maria.id,
+                start: 0,
+                end: token.length,
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(
+      response
+        .json()
+        .state.comments.find(
+          (comment: { id: string }) => comment.id === "comment-api-reply",
+        ),
+    ).toMatchObject({
+      parentCommentId: "comment-api-root",
+      mentions: [{ userId: maria.id, start: 0, end: token.length }],
+    });
+  });
+
   it("returns the current snapshot without applying a duplicate request", async () => {
     const { app } = createTestApp();
     const firstRequest = updateTitleRequest("request-idempotent", 0, "Первое изменение");
@@ -232,6 +322,46 @@ describe("shared-state API", () => {
             actorId: SEED_IDS.users.alina,
             workItemId: "work-item-pm-2",
             input: { title: 42 },
+          },
+        ],
+      },
+    },
+    {
+      name: "a malformed MOVE_WORK_ITEM input",
+      payload: {
+        requestId: "request-malformed-move",
+        expectedRevision: 0,
+        commands: [
+          {
+            type: "MOVE_WORK_ITEM",
+            actorId: SEED_IDS.users.alina,
+            workItemId: "work-item-pm-4",
+            input: {
+              projectId: SEED_IDS.projects.mobile,
+              typeId: SEED_IDS.types.task,
+            },
+          },
+        ],
+      },
+    },
+    {
+      name: "a malformed comment mention",
+      payload: {
+        requestId: "request-malformed-mention",
+        expectedRevision: 0,
+        commands: [
+          {
+            type: "ADD_COMMENT",
+            actorId: SEED_IDS.users.daniyar,
+            workItemId: "work-item-pm-2",
+            body: "@Мария Орлова",
+            mentions: [
+              {
+                userId: SEED_IDS.users.maria,
+                start: "0",
+                end: 13,
+              },
+            ],
           },
         ],
       },

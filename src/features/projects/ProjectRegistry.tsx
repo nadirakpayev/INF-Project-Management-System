@@ -8,6 +8,10 @@ import { Avatar } from "../../components/ui/Avatar";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { IconButton } from "../../components/ui/IconButton";
+import {
+  projectRoutePath,
+  shouldHandleClientNavigation,
+} from "../../app/routes";
 import type { EntityId, Project, User } from "../../domain/types";
 import { formatShortDate, HEALTH_COPY } from "../work-items/work-item-copy";
 
@@ -59,60 +63,75 @@ export function ProjectRegistry({
         {projects.map((project) => {
           const owner = owners.find((user) => user.id === project.ownerId);
           const progress = progressByProject[project.id] ?? 0;
+          const mainContent = (
+            <>
+              <span
+                className="project-row__color"
+                style={{ backgroundColor: project.color ?? "var(--accent)" }}
+                aria-hidden="true"
+              />
+              <span className="project-row__identity">
+                <strong>{project.name}</strong>
+                <small>
+                  {project.key}{project.archivedAt ? " · Архив" : ""}
+                </small>
+              </span>
+              <Badge
+                withDot
+                tone={
+                  project.health === "ON_TRACK" || project.health === "DONE"
+                    ? "success"
+                    : project.health === "AT_RISK"
+                      ? "warning"
+                      : project.health === "OFF_TRACK"
+                        ? "danger"
+                        : "neutral"
+                }
+              >
+                {HEALTH_COPY[project.health]}
+              </Badge>
+              <span className="project-row__owner">
+                {owner ? <Avatar name={owner.displayName} size="sm" /> : null}
+                {owner?.displayName ?? "Без владельца"}
+              </span>
+              <span className="project-row__date">
+                <CalendarDays size={14} />
+                {formatShortDate(project.targetDate)}
+              </span>
+              <span className="project-progress">
+                <span>
+                  <i style={{ width: `${progress}%` }} />
+                </span>
+                <strong>{progress}%</strong>
+              </span>
+              <ArrowRight size={17} className="project-row__arrow" />
+            </>
+          );
           return (
             <article className="project-row" key={project.id} role="listitem">
-              <button
-                className="project-row__main"
-                type="button"
-                disabled={Boolean(project.archivedAt)}
-                title={
-                  project.archivedAt
-                    ? "Архивный проект доступен только в реестре"
-                    : `Открыть проект «${project.name}»`
-                }
-                onClick={() => onOpen(project.id)}
-              >
-                <span
-                  className="project-row__color"
-                  style={{ backgroundColor: project.color ?? "var(--accent)" }}
-                  aria-hidden="true"
-                />
-                <span className="project-row__identity">
-                  <strong>{project.name}</strong>
-                  <small>
-                    {project.key}{project.archivedAt ? " · Архив" : ""}
-                  </small>
-                </span>
-                <Badge
-                  withDot
-                  tone={
-                    project.health === "ON_TRACK" || project.health === "DONE"
-                      ? "success"
-                      : project.health === "AT_RISK"
-                        ? "warning"
-                        : project.health === "OFF_TRACK"
-                          ? "danger"
-                          : "neutral"
-                  }
+              {project.archivedAt ? (
+                <button
+                  className="project-row__main"
+                  type="button"
+                  disabled
+                  title="Архивный проект доступен только в реестре"
                 >
-                  {HEALTH_COPY[project.health]}
-                </Badge>
-                <span className="project-row__owner">
-                  {owner ? <Avatar name={owner.displayName} size="sm" /> : null}
-                  {owner?.displayName ?? "Без владельца"}
-                </span>
-                <span className="project-row__date">
-                  <CalendarDays size={14} />
-                  {formatShortDate(project.targetDate)}
-                </span>
-                <span className="project-progress">
-                  <span>
-                    <i style={{ width: `${progress}%` }} />
-                  </span>
-                  <strong>{progress}%</strong>
-                </span>
-                <ArrowRight size={17} className="project-row__arrow" />
-              </button>
+                  {mainContent}
+                </button>
+              ) : (
+                <a
+                  className="project-row__main"
+                  href={projectRoutePath(project.key)}
+                  title={`Открыть проект «${project.name}»`}
+                  onClick={(event) => {
+                    if (!shouldHandleClientNavigation(event)) return;
+                    event.preventDefault();
+                    onOpen(project.id);
+                  }}
+                >
+                  {mainContent}
+                </a>
+              )}
               {canManage && !project.archivedAt ? (
                 <div className="project-row__actions">
                   <IconButton label={`Изменить «${project.name}»`} size="sm" onClick={() => onEdit(project.id)}>

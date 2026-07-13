@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createSeedState, SEED_IDS } from "../data/seed";
 import { applyDomainCommand, type CommandExecutionContext } from "./commands";
 import { DomainError } from "./errors";
+import { assertDomainStateIntegrity } from "./invariants";
 import {
   getEffectiveStageId,
   getProjectProgress,
@@ -269,6 +270,289 @@ describe("work item hierarchy and stage inheritance", () => {
     );
     expect(getWorkItemKey(state, "work-item-pm-after-archive")).toBe("PM-7");
   });
+
+  it("материализует high-watermark для legacy-проекта при создании задачи", () => {
+    const before = seed();
+    expect(
+      before.projects.find(
+        (project) => project.id === SEED_IDS.projects.pmSystem,
+      )?.nextWorkItemSequence,
+    ).toBeUndefined();
+
+    const after = applyDomainCommand(
+      before,
+      {
+        type: "CREATE_WORK_ITEM",
+        actorId: SEED_IDS.users.alina,
+        input: {
+          id: "work-item-pm-legacy-next",
+          projectId: SEED_IDS.projects.pmSystem,
+          title: "Первая задача после миграции legacy-данных",
+        },
+      },
+      context(),
+    );
+
+    expect(getWorkItemKey(after, "work-item-pm-legacy-next")).toBe("PM-7");
+    expect(
+      after.projects.find(
+        (project) => project.id === SEED_IDS.projects.pmSystem,
+      )?.nextWorkItemSequence,
+    ).toBe(8);
+  });
+
+  it("атомарно переносит задачу вместе с дочерней иерархией", () => {
+    const before = seed();
+    const after = applyDomainCommand(
+      before,
+      {
+        type: "MOVE_WORK_ITEM",
+        actorId: SEED_IDS.users.alina,
+        workItemId: "work-item-pm-1",
+        input: {
+          projectId: SEED_IDS.projects.portal,
+          typeId: SEED_IDS.types.epic,
+          statusId: SEED_IDS.statuses.inProgress,
+          directStageId: "stage-portal-mvp",
+        },
+      },
+      context(),
+    );
+
+    const movedIds = [
+      "work-item-pm-1",
+      "work-item-pm-2",
+      "work-item-pm-3",
+      "work-item-pm-4",
+    ];
+    expect(
+      movedIds.map((id) => getWorkItemOrThrow(after, id).projectId),
+    ).toEqual(movedIds.map(() => SEED_IDS.projects.portal));
+    expect(
+      movedIds.map((id) => getWorkItemOrThrow(after, id).sequence),
+    ).toEqual([4, 5, 6, 7]);
+    expect(getWorkItemOrThrow(after, "work-item-pm-2").parentId).toBe(
+      "work-item-pm-1",
+    );
+    expect(getWorkItemOrThrow(after, "work-item-pm-4").parentId).toBe(
+      "work-item-pm-3",
+    );
+    expect(getEffectiveStageId(after, "work-item-pm-4")).toBe(
+      "stage-portal-mvp",
+    );
+    expect(after.comments.find((comment) => comment.id === "comment-pm-2")?.workItemId).toBe(
+      "work-item-pm-2",
+    );
+    expect(after.worklogs.filter((worklog) => worklog.workItemId === "work-item-pm-2")).toHaveLength(2);
+    expect(after.activityEvents.at(-1)?.eventType).toBe("WORK_ITEM_MOVED");
+    expect(after.activityEvents.at(-1)?.metadata?.movedDescendantCount).toBe(3);
+  });
+
+  it("переносит подзадачу как самостоятельную задачу и защищает исходный проект", () => {
+    const before = seed();
+    const moved = applyDomainCommand(
+      before,
+      {
+        type: "MOVE_WORK_ITEM",
+        actorId: SEED_IDS.users.alina,
+        workItemId: "work-item-pm-4",
+        input: {
+          projectId: SEED_IDS.projects.mobile,
+          typeId: SEED_IDS.types.task,
+          statusId: SEED_IDS.statuses.todo,
+        },
+      },
+      context(),
+    );
+    const item = getWorkItemOrThrow(moved, "work-item-pm-4");
+    expect(item.projectId).toBe(SEED_IDS.projects.mobile);
+    expect(item.typeId).toBe(SEED_IDS.types.task);
+    expect(item.parentId).toBeUndefined();
+    expect(getWorkItemKey(moved, item)).toBe("MOBILE-3");
+
+    expectDomainCode(
+      () =>
+        applyDomainCommand(before, {
+          type: "MOVE_WORK_ITEM",
+          actorId: SEED_IDS.users.alina,
+          workItemId: "work-item-pm-4",
+          input: {
+            projectId: SEED_IDS.projects.pmSystem,
+            typeId: SEED_IDS.types.task,
+            statusId: SEED_IDS.statuses.todo,
+          },
+        }),
+      "INVALID_INPUT",
+    );
+  });
+
+  it("не переоткрывает завершённого потомка без безопасного статуса в целевом workflow", () => {
+    const before = seed();
+    const workflowId = "workflow-without-done";
+    const workflowSchemeId = "workflow-scheme-without-done";
+    const targetProjectId = "project-without-done";
+    const targetStageId = "stage-without-done";
+    const targetTodoId = "status-without-done-todo";
+    const targetProgressId = "status-without-done-progress";
+    const baseWorkflow = before.workflows[0]!;
+    const baseScheme = before.workflowSchemes[0]!;
+    const baseProject = before.projects.find(
+      (project) => project.id === SEED_IDS.projects.portal,
+    )!;
+    const baseStage = before.stages.find(
+      (stage) => stage.projectId === SEED_IDS.projects.portal,
+    )!;
+    const todo = before.workflowStatuses.find(
+      (status) => status.id === SEED_IDS.statuses.todo,
+    )!;
+    const inProgress = before.workflowStatuses.find(
+      (status) => status.id === SEED_IDS.statuses.inProgress,
+    )!;
+    before.workflowStatuses.push(
+      { ...todo, id: targetTodoId, workflowId },
+      { ...inProgress, id: targetProgressId, workflowId },
+    );
+    before.workflows.push({
+      ...baseWorkflow,
+      id: workflowId,
+      name: "Workflow без завершения",
+      statusIds: [targetTodoId, targetProgressId],
+      transitionIds: [],
+    });
+    before.workflowSchemes.push({
+      ...baseScheme,
+      id: workflowSchemeId,
+      name: "Схема без завершения",
+      typeToWorkflowMap: Object.fromEntries(
+        before.workItemTypes.map((type) => [type.id, workflowId]),
+      ),
+    });
+    before.projects.push({
+      ...baseProject,
+      id: targetProjectId,
+      key: "NODONE",
+      name: "Проект без статуса Готово",
+      workflowSchemeId,
+    });
+    before.stages.push({
+      ...baseStage,
+      id: targetStageId,
+      projectId: targetProjectId,
+    });
+    before.workItems = before.workItems.map((item) =>
+      item.id === "work-item-pm-4"
+        ? {
+            ...item,
+            statusId: SEED_IDS.statuses.done,
+            completedAt: "2026-07-12T12:00:00.000Z",
+          }
+        : item,
+    );
+    assertDomainStateIntegrity(before);
+
+    expectDomainCode(
+      () =>
+        applyDomainCommand(before, {
+          type: "MOVE_WORK_ITEM",
+          actorId: SEED_IDS.users.alina,
+          workItemId: "work-item-pm-1",
+          input: {
+            projectId: targetProjectId,
+            typeId: SEED_IDS.types.epic,
+            statusId: targetProgressId,
+            directStageId: targetStageId,
+          },
+        }),
+      "INVALID_INPUT",
+    );
+  });
+
+  it("не переиспользует ключи после переноса всех задач и сохраняет ключ проекта неизменяемым", () => {
+    const ctx = context();
+    let state = applyDomainCommand(
+      seed(),
+      {
+        type: "MOVE_WORK_ITEM",
+        actorId: SEED_IDS.users.alina,
+        workItemId: "work-item-pm-1",
+        input: {
+          projectId: SEED_IDS.projects.portal,
+          typeId: SEED_IDS.types.epic,
+          statusId: SEED_IDS.statuses.inProgress,
+          directStageId: "stage-portal-mvp",
+        },
+      },
+      ctx,
+    );
+    state = applyDomainCommand(
+      state,
+      {
+        type: "MOVE_WORK_ITEM",
+        actorId: SEED_IDS.users.alina,
+        workItemId: "work-item-pm-5",
+        input: {
+          projectId: SEED_IDS.projects.portal,
+          typeId: SEED_IDS.types.epic,
+          statusId: SEED_IDS.statuses.todo,
+          directStageId: "stage-portal-mvp",
+        },
+      },
+      ctx,
+    );
+
+    expect(
+      state.workItems.filter(
+        (item) => item.projectId === SEED_IDS.projects.pmSystem,
+      ),
+    ).toHaveLength(0);
+    expect(
+      state.projects.find(
+        (project) => project.id === SEED_IDS.projects.pmSystem,
+      )?.nextWorkItemSequence,
+    ).toBe(7);
+
+    const afterCreate = applyDomainCommand(
+      state,
+      {
+        type: "CREATE_WORK_ITEM",
+        actorId: SEED_IDS.users.alina,
+        input: {
+          id: "work-item-pm-after-move-all",
+          projectId: SEED_IDS.projects.pmSystem,
+          title: "Задача после переноса всего проекта",
+        },
+      },
+      ctx,
+    );
+    expect(getWorkItemKey(afterCreate, "work-item-pm-after-move-all")).toBe(
+      "PM-7",
+    );
+
+    expectDomainCode(
+      () =>
+        applyDomainCommand(state, {
+          type: "UPDATE_PROJECT",
+          actorId: SEED_IDS.users.alina,
+          projectId: SEED_IDS.projects.pmSystem,
+          input: { key: "PMNEW" },
+        }),
+      "INVALID_INPUT",
+    );
+  });
+
+  it("отклоняет повреждённый high-watermark проекта", () => {
+    const corrupted = seed();
+    corrupted.projects = corrupted.projects.map((project) =>
+      project.id === SEED_IDS.projects.pmSystem
+        ? { ...project, nextWorkItemSequence: 6 }
+        : project,
+    );
+
+    expectDomainCode(
+      () => assertDomainStateIntegrity(corrupted),
+      "CORRUPTED_STATE",
+    );
+  });
 });
 
 describe("workflow, planning bucket and activity", () => {
@@ -367,6 +651,65 @@ describe("workflow, planning bucket and activity", () => {
           body: "Комментарий наблюдателя",
         }),
       "FORBIDDEN",
+    );
+  });
+
+  it("создаёт ответ с семантическим упоминанием пользователя", () => {
+    const base = seed();
+    const ctx = context();
+    const maria = base.users.find((user) => user.id === SEED_IDS.users.maria)!;
+    const root = applyDomainCommand(
+      base,
+      {
+        type: "ADD_COMMENT",
+        actorId: SEED_IDS.users.daniyar,
+        workItemId: "work-item-pm-2",
+        body: "Нужна проверка требований.",
+        commentId: "comment-thread-root",
+      },
+      ctx,
+    );
+    const token = `@${maria.displayName}`;
+    const body = `Спасибо, ${token}`;
+    const reply = applyDomainCommand(
+      root,
+      {
+        type: "ADD_COMMENT",
+        actorId: SEED_IDS.users.daniyar,
+        workItemId: "work-item-pm-2",
+        body,
+        commentId: "comment-thread-reply",
+        parentCommentId: "comment-thread-root",
+        mentions: [
+          {
+            userId: maria.id,
+            start: body.indexOf(token),
+            end: body.indexOf(token) + token.length,
+          },
+        ],
+      },
+      ctx,
+    );
+
+    expect(reply.comments.at(-1)).toMatchObject({
+      id: "comment-thread-reply",
+      parentCommentId: "comment-thread-root",
+      mentions: [{ userId: maria.id }],
+    });
+    expect(reply.activityEvents.at(-1)?.metadata?.parentCommentId).toBe(
+      "comment-thread-root",
+    );
+
+    expectDomainCode(
+      () =>
+        applyDomainCommand(root, {
+          type: "ADD_COMMENT",
+          actorId: SEED_IDS.users.daniyar,
+          workItemId: "work-item-pm-3",
+          body: "Ответ не к этой задаче",
+          parentCommentId: "comment-thread-root",
+        }),
+      "INVALID_INPUT",
     );
   });
 });

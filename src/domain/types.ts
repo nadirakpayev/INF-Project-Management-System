@@ -85,6 +85,7 @@ export interface Project extends BaseEntity {
   startDate?: IsoDate;
   targetDate?: IsoDate;
   color?: string;
+  nextWorkItemSequence?: number;
   archivedAt?: IsoDateTime;
 }
 
@@ -161,6 +162,7 @@ export interface WorkItem extends BaseEntity {
   originalEstimateMinutes?: number;
   remainingEstimateMinutes?: number;
   labels: string[];
+  previousKeys?: string[];
   parentId?: EntityId;
   directStageId?: EntityId;
   completedAt?: IsoDateTime;
@@ -171,6 +173,14 @@ export interface Comment extends BaseEntity {
   workItemId: EntityId;
   authorId: EntityId;
   body: string;
+  parentCommentId?: EntityId;
+  mentions?: CommentMention[];
+}
+
+export interface CommentMention {
+  userId: EntityId;
+  start: number;
+  end: number;
 }
 
 export interface Worklog extends BaseEntity {
@@ -209,6 +219,7 @@ export type ActivityEventType =
   | "STAGE_DELETED"
   | "WORK_ITEM_CREATED"
   | "WORK_ITEM_UPDATED"
+  | "WORK_ITEM_MOVED"
   | "WORK_ITEM_ARCHIVED"
   | "WORK_ITEM_STATUS_TRANSITIONED"
   | "WORK_ITEM_PLANNING_BUCKET_CHANGED"

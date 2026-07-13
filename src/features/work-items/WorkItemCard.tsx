@@ -4,7 +4,12 @@ import CalendarDays from "lucide-react/dist/esm/icons/calendar-days.mjs";
 import CornerDownRight from "lucide-react/dist/esm/icons/corner-down-right.mjs";
 import ListTree from "lucide-react/dist/esm/icons/list-tree.mjs";
 import MessageCircle from "lucide-react/dist/esm/icons/message-circle.mjs";
+import type { MouseEvent } from "react";
 
+import {
+  shouldHandleClientNavigation,
+  workItemRoutePath,
+} from "../../app/routes";
 import { Avatar } from "../../components/ui/Avatar";
 import type { WorkItemView } from "./view-model";
 import { formatShortDate, PRIORITY_COPY } from "./work-item-copy";
@@ -30,17 +35,26 @@ export function WorkItemCard({
   const priority = PRIORITY_COPY[view.item.priority];
 
   return (
-    <button
+    <a
       {...attributes}
       {...listeners}
       ref={setNodeRef}
-      type="button"
+      role="link"
+      href={workItemRoutePath(view.key)}
       className="work-item-card"
       data-work-item-id={view.item.id}
       data-selected={selected}
       data-dragging={isDragging}
       style={{ transform: CSS.Translate.toString(transform) }}
-      onClick={() => onOpen(view.item.id)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") return;
+        listeners?.onKeyDown?.(event);
+      }}
+      onClick={(event: MouseEvent<HTMLAnchorElement>) => {
+        if (!shouldHandleClientNavigation(event)) return;
+        event.preventDefault();
+        onOpen(view.item.id);
+      }}
     >
       <span className="work-item-card__topline">
         <span className="work-item-card__identity">
@@ -95,6 +109,6 @@ export function WorkItemCard({
           </span>
         ) : null}
       </span>
-    </button>
+    </a>
   );
 }

@@ -3,7 +3,12 @@ import ArrowRight from "lucide-react/dist/esm/icons/arrow-right.mjs";
 import CheckCircle2 from "lucide-react/dist/esm/icons/circle-check-big.mjs";
 import Gauge from "lucide-react/dist/esm/icons/gauge.mjs";
 import UsersRound from "lucide-react/dist/esm/icons/users-round.mjs";
+import type { MouseEvent } from "react";
 
+import {
+  shouldHandleClientNavigation,
+  workItemRoutePath,
+} from "../../app/routes";
 import { Avatar } from "../../components/ui/Avatar";
 import { Badge } from "../../components/ui/Badge";
 import { classNames } from "../../components/ui/classNames";
@@ -35,6 +40,15 @@ const LEVEL_COPY: Record<
   HIGH: { label: "Высокая", tone: "warning" },
   OVERLOADED: { label: "Перегруз", tone: "danger" },
 };
+
+function handleRouteClick(
+  event: MouseEvent<HTMLAnchorElement>,
+  navigate: () => void,
+) {
+  if (!shouldHandleClientNavigation(event)) return;
+  event.preventDefault();
+  navigate();
+}
 
 export function TeamWorkload({
   state,
@@ -162,13 +176,9 @@ export function TeamWorkload({
           </header>
 
           <div className="release-workload__risk-list">
-            {model.riskQueue.map((item) => (
-              <button
-                type="button"
-                key={item.workItem.id}
-                disabled={!onOpenWorkItem}
-                onClick={() => onOpenWorkItem?.(item.workItem.id)}
-              >
+            {model.riskQueue.map((item) => {
+              const content = (
+                <>
                 <span className="release-workload__risk-topline">
                   <strong>{item.key}</strong>
                   <Badge tone={item.isOverdue ? "danger" : "warning"}>
@@ -182,10 +192,26 @@ export function TeamWorkload({
                   <time dateTime={item.workItem.dueDate}>
                     {formatReleaseDate(item.workItem.dueDate)}
                   </time>
-                  <ArrowRight size={14} aria-hidden="true" />
-                </span>
-              </button>
-            ))}
+                    <ArrowRight size={14} aria-hidden="true" />
+                  </span>
+                </>
+              );
+              return onOpenWorkItem ? (
+                <a
+                  href={workItemRoutePath(item.key)}
+                  key={item.workItem.id}
+                  onClick={(event) =>
+                    handleRouteClick(event, () => onOpenWorkItem(item.workItem.id))
+                  }
+                >
+                  {content}
+                </a>
+              ) : (
+                <button disabled key={item.workItem.id} type="button">
+                  {content}
+                </button>
+              );
+            })}
             {model.riskQueue.length === 0 ? (
               <div className="release-empty-state release-workload__empty">
                 <CheckCircle2 size={20} aria-hidden="true" />

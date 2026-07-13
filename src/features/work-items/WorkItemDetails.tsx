@@ -1,8 +1,11 @@
 import Archive from "lucide-react/dist/esm/icons/archive.mjs";
+import AtSign from "lucide-react/dist/esm/icons/at-sign.mjs";
 import ArrowLeftRight from "lucide-react/dist/esm/icons/arrow-left-right.mjs";
 import CalendarDays from "lucide-react/dist/esm/icons/calendar-days.mjs";
 import CalendarRange from "lucide-react/dist/esm/icons/calendar-range.mjs";
 import Clock3 from "lucide-react/dist/esm/icons/clock-3.mjs";
+import ExternalLink from "lucide-react/dist/esm/icons/external-link.mjs";
+import FolderInput from "lucide-react/dist/esm/icons/folder-input.mjs";
 import GripVertical from "lucide-react/dist/esm/icons/grip-vertical.mjs";
 import Link2 from "lucide-react/dist/esm/icons/link-2.mjs";
 import LockKeyhole from "lucide-react/dist/esm/icons/lock-keyhole.mjs";
@@ -32,6 +35,7 @@ import {
   clampTaskPanelWidth,
   type TaskViewMode,
 } from "../../app/preferences";
+import { workItemRoutePath } from "../../app/routes";
 import { Avatar } from "../../components/ui/Avatar";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
@@ -44,6 +48,7 @@ import type {
   ActiveTimer,
   ActivityEvent,
   Comment,
+  CommentMention,
   EntityId,
   ProjectStage,
   User,
@@ -59,6 +64,14 @@ import {
   WorkItemHierarchySection,
   type WorkItemHierarchyItem,
 } from "./WorkItemHierarchySection";
+import { CommentThreadList } from "./CommentThread";
+import {
+  getCommentReplyRoot,
+  insertCommentMention,
+  normalizeCommentDraft,
+  reconcileCommentMentions,
+  removeTrackedCommentMention,
+} from "./comment-model";
 import type { WorkItemView } from "./view-model";
 import { WorkItemField } from "./WorkItemField";
 import { formatFullDate, PRIORITY_COPY } from "./work-item-copy";
@@ -80,6 +93,12 @@ export interface WorkItemUpdateInput {
   typeId: EntityId;
 }
 
+export interface AddCommentInput {
+  body: string;
+  parentCommentId?: EntityId;
+  mentions?: CommentMention[];
+}
+
 interface WorkItemDetailsProps {
   activeTimer?: ActiveTimer;
   activeTimerTaskLabel?: string;
@@ -88,6 +107,7 @@ interface WorkItemDetailsProps {
   canComment: boolean;
   canEdit: boolean;
   canManageWorklogs: boolean;
+  canMove: boolean;
   canTrackTime: boolean;
   comments: Comment[];
   currentUserId: EntityId;
@@ -97,7 +117,7 @@ interface WorkItemDetailsProps {
   onAddChild?: () => void;
   panelAvailable: boolean;
   panelWidth: number;
-  onAddComment: (body: string) => ActionResult | void;
+  onAddComment: (input: AddCommentInput) => ActionResult | void;
   onArchive: () => void;
   onDismiss: () => void;
   onDirtyChange?: (dirty: boolean) => void;
@@ -105,6 +125,7 @@ interface WorkItemDetailsProps {
   onDiscardTimer: () => ActionResult;
   onLogWork: (input: LogWorkInput) => ActionResult;
   onModeChange: (mode: TaskViewMode) => void;
+  onMove: () => void;
   onOpenRelatedItem: (itemId: EntityId) => boolean | void;
   onPanelWidthChange: (width: number) => void;
   onSave: (updates: WorkItemUpdateInput) => ActionResult;
@@ -149,6 +170,7 @@ const ACTIVITY_COPY: Record<ActivityEvent["eventType"], string> = {
   STAGE_DELETED: "удалил этап",
   WORK_ITEM_CREATED: "создал рабочий элемент",
   WORK_ITEM_UPDATED: "обновил поля",
+  WORK_ITEM_MOVED: "перенёс задачу в другой проект",
   WORK_ITEM_ARCHIVED: "архивировал рабочий элемент",
   WORK_ITEM_STATUS_TRANSITIONED: "изменил статус",
   WORK_ITEM_PLANNING_BUCKET_CHANGED: "изменил очередь планирования",
@@ -287,6 +309,7 @@ export function WorkItemDetails({
   canComment,
   canEdit,
   canManageWorklogs,
+  canMove,
   canTrackTime,
   comments,
   currentUserId,
@@ -304,6 +327,7 @@ export function WorkItemDetails({
   onDiscardTimer,
   onLogWork,
   onModeChange,
+  onMove,
   onOpenRelatedItem,
   onPanelWidthChange,
   onSave,
@@ -322,6 +346,7 @@ export function WorkItemDetails({
 }: WorkItemDetailsProps) {
   const titleId = useId();
   const commentId = useId();
+  const commentTextareaRef = useRef<HTMLTextAreaElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [draft, setDraft] = useState<WorkItemDraft>(() => createDraft(view));
@@ -335,6 +360,9 @@ export function WorkItemDetails({
   const [saving, setSaving] = useState(false);
   const [commentPending, setCommentPending] = useState(false);
   const [commentBody, setCommentBody] = useState("");
+  const [commentMentions, setCommentMentions] = useState<CommentMention[]>([]);
+  const [autoReplyMention, setAutoReplyMention] = useState<CommentMention>();
+  const [replyToCommentId, setReplyToCommentId] = useState<EntityId>();
   const [activeTab, setActiveTab] = useState<DetailTab>("COMMENTS");
   const [error, setError] = useState<string>();
   const [closeGuardOpen, setCloseGuardOpen] = useState(false);
@@ -372,6 +400,16 @@ export function WorkItemDetails({
         .reduce((total, worklog) => total + worklog.durationMinutes, 0),
     [view.item.id, worklogs],
   );
+  const mentionUsers = useMemo(
+    () => users.filter((user) => user.status === "ACTIVE"),
+    [users],
+  );
+  const replyTarget = replyToCommentId
+    ? comments.find((comment) => comment.id === replyToCommentId)
+    : undefined;
+  const replyRoot = replyTarget
+    ? getCommentReplyRoot(replyTarget, comments)
+    : undefined;
 
   useEffect(() => {
     if (mode !== "DIALOG") return;
@@ -390,7 +428,9 @@ export function WorkItemDetails({
   }, [mode]);
 
   useEffect(() => {
-    const frame = window.requestAnimationFrame(() => headingRef.current?.focus());
+    const frame = window.requestAnimationFrame(() =>
+      headingRef.current?.focus({ preventScroll: true }),
+    );
     return () => window.cancelAnimationFrame(frame);
   }, [mode]);
 
@@ -451,6 +491,7 @@ export function WorkItemDetails({
 
     function handleDocumentKeyDown(event: KeyboardEvent) {
       if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (document.querySelector("dialog[open]")) return;
       event.preventDefault();
       if (closeGuardOpen) {
         setCloseGuardOpen(false);
@@ -578,19 +619,118 @@ export function WorkItemDetails({
 
   async function handleAddComment() {
     if (commentPendingRef.current) return;
-    const body = commentBody.trim();
-    if (!body) return;
+    const normalized = normalizeCommentDraft(commentBody, commentMentions);
+    if (!normalized.body) return;
     commentPendingRef.current = true;
     setCommentPending(true);
     try {
-      const result = await onAddComment(body);
+      const result = await onAddComment({
+        ...normalized,
+        ...(replyRoot ? { parentCommentId: replyRoot.id } : {}),
+      });
       if (result !== false) {
         setCommentBody("");
+        setCommentMentions([]);
+        setAutoReplyMention(undefined);
+        setReplyToCommentId(undefined);
       }
     } finally {
       commentPendingRef.current = false;
       setCommentPending(false);
     }
+  }
+
+  function insertMention(userId: EntityId) {
+    const user = mentionUsers.find((candidate) => candidate.id === userId);
+    const textarea = commentTextareaRef.current;
+    if (!user || !textarea) return;
+    const inserted = insertCommentMention(
+      commentBody,
+      commentMentions,
+      user,
+      textarea.selectionStart,
+      textarea.selectionEnd,
+    );
+    setCommentBody(inserted.body);
+    setCommentMentions(inserted.mentions);
+    if (autoReplyMention) {
+      setAutoReplyMention(
+        reconcileCommentMentions(
+          commentBody,
+          inserted.body,
+          [autoReplyMention],
+        )[0],
+      );
+    }
+    window.requestAnimationFrame(() => {
+      textarea.focus({ preventScroll: true });
+      textarea.setSelectionRange(inserted.selectionStart, inserted.selectionEnd);
+    });
+  }
+
+  function beginReply(commentId: EntityId) {
+    const selected = comments.find((comment) => comment.id === commentId);
+    if (!selected) return;
+    setReplyToCommentId(selected.id);
+
+    const base = removeTrackedCommentMention(
+      commentBody,
+      commentMentions,
+      autoReplyMention,
+    );
+    setAutoReplyMention(undefined);
+
+    const author = mentionUsers.find(
+      (user) => user.id === selected.authorId && user.id !== currentUserId,
+    );
+    if (author && !base.mentions.some((mention) => mention.userId === author.id)) {
+      const inserted = insertCommentMention(
+        base.body,
+        base.mentions,
+        author,
+        base.body.length,
+        base.body.length,
+      );
+      setCommentBody(inserted.body);
+      setCommentMentions(inserted.mentions);
+      setAutoReplyMention(
+        inserted.mentions.find(
+          (mention) =>
+            mention.userId === author.id &&
+            !base.mentions.some(
+              (candidate) =>
+                candidate.userId === mention.userId &&
+                candidate.start === mention.start &&
+                candidate.end === mention.end,
+            ),
+        ),
+      );
+      window.requestAnimationFrame(() => {
+        commentTextareaRef.current?.focus({ preventScroll: true });
+        commentTextareaRef.current?.setSelectionRange(
+          inserted.selectionStart,
+          inserted.selectionEnd,
+        );
+      });
+    } else {
+      setCommentBody(base.body);
+      setCommentMentions(base.mentions);
+      window.requestAnimationFrame(() =>
+        commentTextareaRef.current?.focus({ preventScroll: true }),
+      );
+    }
+  }
+
+  function cancelReply() {
+    const next = removeTrackedCommentMention(
+      commentBody,
+      commentMentions,
+      autoReplyMention,
+    );
+    setCommentBody(next.body);
+    setCommentMentions(next.mentions);
+    setAutoReplyMention(undefined);
+    setReplyToCommentId(undefined);
   }
 
   function handleSurfaceKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
@@ -687,6 +827,16 @@ export function WorkItemDetails({
         </div>
 
         <div className="task-detail-header__actions">
+          <a
+            aria-label="Открыть задачу в новой вкладке"
+            className="ui-icon-button ui-icon-button--ghost ui-icon-button--sm"
+            href={workItemRoutePath(view.key, mode)}
+            rel="noreferrer"
+            target="_blank"
+            title="Открыть задачу в новой вкладке"
+          >
+            <ExternalLink size={16} aria-hidden="true" />
+          </a>
           <div className="task-view-switcher" role="group" aria-label="Вид задачи">
             <button
               type="button"
@@ -755,6 +905,20 @@ export function WorkItemDetails({
           <ArrowLeftRight size={14} aria-hidden="true" />
           {view.item.planningBucket === "BACKLOG" ? "В активную работу" : "В backlog"}
         </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={!canMove || isDirty}
+          title={
+            isDirty
+              ? "Сначала сохраните изменения задачи."
+              : "Переместить задачу в другой проект"
+          }
+          onClick={onMove}
+        >
+          <FolderInput size={14} aria-hidden="true" />
+          Переместить
+        </Button>
       </div>
 
       <div className="task-detail-body">
@@ -818,8 +982,30 @@ export function WorkItemDetails({
 
         <aside className="task-properties" aria-label="Свойства задачи">
           <h3>Свойства</h3>
-          <WorkItemField label="Проект" editable={false}>
-            <span>{view.project.name}</span>
+          <WorkItemField
+            label="Проект"
+            editable={canMove && !isDirty}
+            readOnlyReason={
+              isDirty
+                ? "Сначала сохраните изменения задачи."
+                : canMove
+                  ? undefined
+                  : "Перенос задачи недоступен для этой роли."
+            }
+          >
+            {canMove && !isDirty ? (
+              <button
+                className="task-project-move"
+                type="button"
+                title="Переместить задачу в другой проект"
+                onClick={onMove}
+              >
+                <span>{view.project.name}</span>
+                <FolderInput size={14} aria-hidden="true" />
+              </button>
+            ) : (
+              <span>{view.project.name}</span>
+            )}
           </WorkItemField>
 
           <WorkItemField
@@ -1114,57 +1300,110 @@ export function WorkItemDetails({
           {activeTab === "COMMENTS" ? (
             <div className="task-comments" role="tabpanel">
               {canComment ? (
-                <div className="comment-compose">
-                  <label className="sr-only" htmlFor={commentId}>
-                    Новый комментарий
-                  </label>
-                  <textarea
-                    id={commentId}
-                    name="work-item-comment"
-                    rows={3}
-                    value={commentBody}
-                    placeholder="Оставить комментарий…"
-                    onChange={(event) => setCommentBody(event.target.value)}
-                    onKeyDown={(event) => {
-                      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        void handleAddComment();
+                <div className="comment-compose" data-replying={Boolean(replyTarget)}>
+                  {replyTarget ? (
+                    <div className="comment-reply-context" role="status">
+                      <span>
+                        Ответ для{" "}
+                        <strong>
+                          {users.find((user) => user.id === replyTarget.authorId)
+                            ?.displayName ?? "пользователя"}
+                        </strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={cancelReply}
+                      >
+                        Отменить
+                      </button>
+                    </div>
+                  ) : null}
+                  <div className="comment-compose__editor">
+                    <label className="sr-only" htmlFor={commentId}>
+                      {replyTarget ? "Ответ на комментарий" : "Новый комментарий"}
+                    </label>
+                    <textarea
+                      ref={commentTextareaRef}
+                      id={commentId}
+                      name="work-item-comment"
+                      rows={3}
+                      value={commentBody}
+                      placeholder={
+                        replyTarget
+                          ? "Напишите ответ…"
+                          : "Оставить комментарий…"
                       }
-                    }}
-                  />
-                  <IconButton
-                    label="Добавить комментарий"
-                    variant="accent"
-                    disabled={!commentBody.trim() || commentPending}
-                    onClick={() => void handleAddComment()}
-                  >
-                    <Send size={16} />
-                  </IconButton>
+                      onChange={(event) => {
+                        const nextMentions = reconcileCommentMentions(
+                          commentBody,
+                          event.target.value,
+                          commentMentions,
+                        );
+                        setCommentMentions(nextMentions);
+                        if (autoReplyMention) {
+                          setAutoReplyMention(
+                            reconcileCommentMentions(
+                              commentBody,
+                              event.target.value,
+                              [autoReplyMention],
+                            )[0],
+                          );
+                        }
+                        setCommentBody(event.target.value);
+                      }}
+                      onKeyDown={(event) => {
+                        if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          void handleAddComment();
+                        }
+                      }}
+                    />
+                    <div className="comment-compose__actions">
+                      <VisualSelect
+                        ariaLabel="Упомянуть пользователя"
+                        className="comment-mention-picker"
+                        hideLabel
+                        menuLabel="Упомянуть пользователя"
+                        name="comment-mention"
+                        onChange={insertMention}
+                        options={[
+                          {
+                            disabled: true,
+                            icon: <AtSign size={15} aria-hidden="true" />,
+                            label: "Упомянуть",
+                            value: "",
+                          },
+                          ...mentionUsers.map((user) => ({
+                            description: user.email,
+                            icon: <Avatar name={user.displayName} size="sm" />,
+                            keywords: [user.email],
+                            label: user.displayName,
+                            value: user.id,
+                          })),
+                        ]}
+                        searchable={mentionUsers.length > 5}
+                        value=""
+                        variant="compact"
+                      />
+                      <IconButton
+                        label={replyTarget ? "Отправить ответ" : "Добавить комментарий"}
+                        variant="accent"
+                        disabled={!commentBody.trim() || commentPending}
+                        onClick={() => void handleAddComment()}
+                      >
+                        <Send size={16} />
+                      </IconButton>
+                    </div>
+                  </div>
                 </div>
               ) : null}
-              <div className="comment-list">
-                {comments
-                  .toSorted((left, right) => right.createdAt.localeCompare(left.createdAt))
-                  .map((comment) => {
-                    const author = users.find((user) => user.id === comment.authorId);
-                    return (
-                      <article key={comment.id}>
-                        {author ? <Avatar name={author.displayName} size="sm" /> : null}
-                        <div>
-                          <strong>{author?.displayName ?? "Пользователь"}</strong>
-                          <time dateTime={comment.createdAt}>
-                            {DATE_TIME_FORMATTER.format(new Date(comment.createdAt))}
-                          </time>
-                          <p>{comment.body}</p>
-                        </div>
-                      </article>
-                    );
-                  })}
-                {comments.length === 0 ? (
-                  <p className="muted">Комментариев пока нет.</p>
-                ) : null}
-              </div>
+              <CommentThreadList
+                canReply={canComment}
+                comments={comments}
+                onReply={beginReply}
+                users={users}
+              />
             </div>
           ) : activeTab === "ACTIVITY" ? (
             <div className="task-activity" role="tabpanel">

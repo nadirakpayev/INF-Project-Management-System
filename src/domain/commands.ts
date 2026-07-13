@@ -1,4 +1,5 @@
 import { DomainError } from "./errors";
+import { normalizeNewComment } from "./comments";
 import {
   assertDomainStateIntegrity,
   assertNonEmpty,
@@ -18,6 +19,7 @@ import {
   getProjectOrThrow,
   getStageOrThrow,
   getWorkItemChildren,
+  getWorkItemDescendants,
   getWorkItemOrThrow,
   getWorkItemTimeSpentMinutes,
   getWorklogOrThrow,
@@ -35,6 +37,7 @@ import {
   type ActivityEvent,
   type ActivityEventType,
   type Comment,
+  type CommentMention,
   type DomainState,
   type EntityId,
   type PlanningBucket,
@@ -140,6 +143,14 @@ export interface UpdateWorkItemInput {
   directStageId?: EntityId | null;
 }
 
+export interface MoveWorkItemInput {
+  projectId: EntityId;
+  typeId: EntityId;
+  statusId: EntityId;
+  parentId?: EntityId;
+  directStageId?: EntityId;
+}
+
 export type RemainingEstimateMode = "AUTO" | "KEEP" | "SET";
 
 export interface LogWorkInput {
@@ -236,6 +247,12 @@ export type DomainCommand =
     }
   | { type: "ARCHIVE_WORK_ITEM"; actorId: EntityId; workItemId: EntityId }
   | {
+      type: "MOVE_WORK_ITEM";
+      actorId: EntityId;
+      workItemId: EntityId;
+      input: MoveWorkItemInput;
+    }
+  | {
       type: "TRANSITION_WORK_ITEM";
       actorId: EntityId;
       workItemId: EntityId;
@@ -253,6 +270,8 @@ export type DomainCommand =
       workItemId: EntityId;
       body: string;
       commentId?: EntityId;
+      parentCommentId?: EntityId;
+      mentions?: CommentMention[];
     }
   | {
       type: "LOG_WORK";
@@ -763,6 +782,7 @@ function createProject(
     startDate: input.startDate,
     targetDate: input.targetDate,
     color: compactOptionalText(input.color),
+    nextWorkItemSequence: 1,
   };
   assertProjectValid(state, project);
 
@@ -1072,6 +1092,19 @@ function defaultTypeId(state: DomainState, project: Project): EntityId {
   return task.id;
 }
 
+function getNextWorkItemSequence(
+  state: DomainState,
+  project: Project,
+): number {
+  return (
+    project.nextWorkItemSequence ??
+    state.workItems
+      .filter((item) => item.projectId === project.id)
+      .reduce((maximum, item) => Math.max(maximum, item.sequence), 0) +
+      1
+  );
+}
+
 function createWorkItem(
   state: DomainState,
   actorId: EntityId,
@@ -1086,10 +1119,7 @@ function createWorkItem(
   const status = input.statusId
     ? getWorkflowStatusOrThrow(state, input.statusId)
     : getInitialStatusForType(state, project.id, typeId);
-  const sequence =
-    state.workItems
-      .filter((item) => item.projectId === project.id)
-      .reduce((maximum, item) => Math.max(maximum, item.sequence), 0) + 1;
+  const sequence = getNextWorkItemSequence(state, project);
   const item: WorkItem = {
     id: input.id ?? context.createId("work-item"),
     createdAt: timestamp,
@@ -1113,7 +1143,19 @@ function createWorkItem(
     directStageId: input.directStageId,
     completedAt: status.category === "DONE" ? timestamp : undefined,
   };
-  const candidateState = { ...state, workItems: [...state.workItems, item] };
+  const candidateState = {
+    ...state,
+    projects: state.projects.map((candidate) =>
+      candidate.id === project.id
+        ? {
+            ...candidate,
+            nextWorkItemSequence: sequence + 1,
+            updatedAt: timestamp,
+          }
+        : candidate,
+    ),
+    workItems: [...state.workItems, item],
+  };
   assertWorkItemPlacementValid(candidateState, item);
 
   return addActivity(candidateState, context, {
@@ -1260,6 +1302,197 @@ function updateWorkItem(
   });
 }
 
+function resolveMovedStatusId(
+  state: DomainState,
+  item: WorkItem,
+  targetProjectId: EntityId,
+): EntityId {
+  const targetWorkflow = getWorkflowForType(
+    state,
+    targetProjectId,
+    item.typeId,
+  );
+  const currentStatus = getWorkflowStatusOrThrow(state, item.statusId);
+  const targetStatuses = state.workflowStatuses
+    .filter((status) => status.workflowId === targetWorkflow.id)
+    .toSorted((left, right) => left.order - right.order);
+
+  const mappedStatus =
+    targetStatuses.find((status) => status.key === currentStatus.key)?.id ??
+    targetStatuses.find((status) => status.category === currentStatus.category)
+      ?.id;
+  if (!mappedStatus) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      `Статус «${currentStatus.name}» дочерней задачи нельзя безопасно сопоставить с workflow целевого проекта.`,
+      {
+        workItemId: item.id,
+        statusId: item.statusId,
+        targetProjectId,
+      },
+    );
+  }
+  return mappedStatus;
+}
+
+function moveWorkItem(
+  state: DomainState,
+  actorId: EntityId,
+  workItemId: EntityId,
+  input: MoveWorkItemInput,
+  context: ResolvedContext,
+): DomainState {
+  const current = getWorkItemOrThrow(state, workItemId);
+  const sourceProject = getProjectOrThrow(state, current.projectId);
+  const targetProject = getProjectOrThrow(state, input.projectId);
+  assertPermission(
+    state,
+    actorId,
+    "EDIT_WORK_ITEMS",
+    sourceProject.workspaceId,
+  );
+  assertPermission(
+    state,
+    actorId,
+    "CREATE_WORK_ITEMS",
+    targetProject.workspaceId,
+  );
+  assertProjectMutable(sourceProject);
+  assertProjectMutable(targetProject);
+
+  if (current.archivedAt) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Архивную задачу нельзя перенести в другой проект.",
+    );
+  }
+  if (sourceProject.id === targetProject.id) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Выберите другой проект для переноса задачи.",
+    );
+  }
+  if (sourceProject.workspaceId !== targetProject.workspaceId) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Перенос между рабочими областями пока не поддерживается.",
+    );
+  }
+
+  const requestedStatus = getWorkflowStatusOrThrow(state, input.statusId);
+  const targetWorkflow = getWorkflowForType(
+    state,
+    targetProject.id,
+    input.typeId,
+  );
+  if (requestedStatus.workflowId !== targetWorkflow.id) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Выбранный статус не принадлежит workflow целевого проекта.",
+    );
+  }
+
+  const descendants = getWorkItemDescendants(state, current.id);
+  const movedItems = [current, ...descendants];
+  const sourceNextSequence = getNextWorkItemSequence(state, sourceProject);
+  const targetSequenceStart = getNextWorkItemSequence(state, targetProject);
+  const timestamp = context.now();
+  const sequenceById = new Map(
+    movedItems.map((item, index) => [
+      item.id,
+      targetSequenceStart + index,
+    ]),
+  );
+
+  const movedById = new Map<EntityId, WorkItem>();
+  for (const item of movedItems) {
+    const isRoot = item.id === current.id;
+    const statusId = isRoot
+      ? requestedStatus.id
+      : resolveMovedStatusId(state, item, targetProject.id);
+    const status = getWorkflowStatusOrThrow(state, statusId);
+    const moved: WorkItem = {
+      ...item,
+      projectId: targetProject.id,
+      sequence: sequenceById.get(item.id)!,
+      previousKeys: [
+        ...new Set([
+          ...(item.previousKeys ?? []),
+          `${sourceProject.key}-${item.sequence}`,
+        ]),
+      ],
+      statusId,
+      updatedAt: timestamp,
+      completedAt:
+        status.category === "DONE" ? item.completedAt ?? timestamp : undefined,
+      ...(isRoot
+        ? {
+            typeId: input.typeId,
+            parentId: input.parentId,
+            directStageId: input.parentId ? undefined : input.directStageId,
+          }
+        : {}),
+    };
+    movedById.set(item.id, moved);
+  }
+
+  const candidateState: DomainState = {
+    ...state,
+    projects: state.projects.map((project) => {
+      if (project.id === sourceProject.id) {
+        return {
+          ...project,
+          nextWorkItemSequence: sourceNextSequence,
+          updatedAt: timestamp,
+        };
+      }
+      if (project.id === targetProject.id) {
+        return {
+          ...project,
+          nextWorkItemSequence: targetSequenceStart + movedItems.length,
+          updatedAt: timestamp,
+        };
+      }
+      return project;
+    }),
+    workItems: state.workItems.map(
+      (item) => movedById.get(item.id) ?? item,
+    ),
+  };
+  for (const item of movedById.values()) {
+    assertWorkItemPlacementValid(candidateState, item);
+  }
+
+  const movedRoot = movedById.get(current.id)!;
+  return addActivity(candidateState, context, {
+    entityType: "WORK_ITEM",
+    entityId: current.id,
+    actorId,
+    eventType: "WORK_ITEM_MOVED",
+    before: {
+      projectId: current.projectId,
+      sequence: current.sequence,
+      typeId: current.typeId,
+      statusId: current.statusId,
+      parentId: current.parentId,
+      directStageId: current.directStageId,
+    },
+    after: {
+      projectId: movedRoot.projectId,
+      sequence: movedRoot.sequence,
+      typeId: movedRoot.typeId,
+      statusId: movedRoot.statusId,
+      parentId: movedRoot.parentId,
+      directStageId: movedRoot.directStageId,
+    },
+    metadata: {
+      sourceProjectId: sourceProject.id,
+      targetProjectId: targetProject.id,
+      movedDescendantCount: descendants.length,
+    },
+  });
+}
+
 function archiveWorkItem(
   state: DomainState,
   actorId: EntityId,
@@ -1385,6 +1618,8 @@ function addComment(
   workItemId: EntityId,
   body: string,
   commentId: EntityId | undefined,
+  parentCommentId: EntityId | undefined,
+  mentions: readonly CommentMention[] | undefined,
   context: ResolvedContext,
 ): DomainState {
   const workItem = getWorkItemOrThrow(state, workItemId);
@@ -1394,7 +1629,24 @@ function addComment(
   if (workItem.archivedAt) {
     throw new DomainError("INVALID_INPUT", "Нельзя комментировать архивный элемент.");
   }
-  const normalizedBody = assertNonEmpty(body, "Комментарий");
+  const parentComment = parentCommentId
+    ? state.comments.find((comment) => comment.id === parentCommentId)
+    : undefined;
+  if (parentCommentId && (!parentComment || parentComment.workItemId !== workItemId)) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Комментарий, на который вы отвечаете, не найден в этой задаче.",
+      { parentCommentId, workItemId },
+    );
+  }
+  if (parentComment?.parentCommentId) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Ответ нужно прикрепить к началу ветки комментариев.",
+      { parentCommentId, workItemId },
+    );
+  }
+  const normalized = normalizeNewComment(state, workItemId, body, mentions);
   const timestamp = context.now();
   const comment: Comment = {
     id: commentId ?? context.createId("comment"),
@@ -1402,7 +1654,9 @@ function addComment(
     updatedAt: timestamp,
     workItemId,
     authorId: actorId,
-    body: normalizedBody,
+    body: normalized.body,
+    ...(parentComment ? { parentCommentId: parentComment.id } : {}),
+    ...(normalized.mentions ? { mentions: normalized.mentions } : {}),
   };
   return addActivity(
     { ...state, comments: [...state.comments, comment] },
@@ -1412,7 +1666,15 @@ function addComment(
       entityId: workItemId,
       actorId,
       eventType: "COMMENT_ADDED",
-      metadata: { commentId: comment.id },
+      metadata: {
+        commentId: comment.id,
+        ...(comment.parentCommentId
+          ? { parentCommentId: comment.parentCommentId }
+          : {}),
+        ...(comment.mentions
+          ? { mentionedUserIds: comment.mentions.map((mention) => mention.userId) }
+          : {}),
+      },
     },
   );
 }
@@ -1911,6 +2173,15 @@ export function applyDomainCommand(
         context,
       );
       break;
+    case "MOVE_WORK_ITEM":
+      nextState = moveWorkItem(
+        state,
+        command.actorId,
+        command.workItemId,
+        command.input,
+        context,
+      );
+      break;
     case "ARCHIVE_WORK_ITEM":
       nextState = archiveWorkItem(
         state,
@@ -1944,6 +2215,8 @@ export function applyDomainCommand(
         command.workItemId,
         command.body,
         command.commentId,
+        command.parentCommentId,
+        command.mentions,
         context,
       );
       break;

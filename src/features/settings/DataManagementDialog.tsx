@@ -210,7 +210,7 @@ export function DataManagementDialog({
 
           {!allowImport ? (
             <p className="data-management__hint">
-              Импорт с заменой общих данных отключён в PREPROD до появления авторизации и резервного копирования.
+              Импорт с заменой общих данных отключён до появления авторизации и резервного копирования.
             </p>
           ) : candidate ? (
             <div className="data-import-preview" aria-live="polite">

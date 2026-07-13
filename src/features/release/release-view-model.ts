@@ -40,6 +40,7 @@ const ACTIVITY_LABELS: Record<ActivityEvent["eventType"], string> = {
   STAGE_DELETED: "удалил этап",
   WORK_ITEM_CREATED: "создал задачу",
   WORK_ITEM_UPDATED: "обновил задачу",
+  WORK_ITEM_MOVED: "перенёс задачу в другой проект",
   WORK_ITEM_ARCHIVED: "архивировал задачу",
   WORK_ITEM_STATUS_TRANSITIONED: "изменил статус задачи",
   WORK_ITEM_PLANNING_BUCKET_CHANGED: "изменил планирование задачи",

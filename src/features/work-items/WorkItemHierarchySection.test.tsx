@@ -82,7 +82,11 @@ describe("WorkItemHierarchySection", () => {
     expect(screen.getByText("Подзадача")).toBeInTheDocument();
 
     await user.click(screen.getByTitle("PM-1: Запуск нового кабинета"));
-    await user.click(screen.getByRole("button", { name: "Открыть PM-13: Проверить мобильную версию" }));
+    const subtaskLink = screen.getByRole("link", {
+      name: "Открыть PM-13: Проверить мобильную версию",
+    });
+    expect(subtaskLink).toHaveAttribute("href", "/browse/PM-13");
+    await user.click(subtaskLink);
     await user.click(screen.getByRole("button", { name: "Добавить подзадачу" }));
 
     expect(onOpenItem).toHaveBeenNthCalledWith(1, "epic-1");

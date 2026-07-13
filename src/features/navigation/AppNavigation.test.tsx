@@ -49,12 +49,18 @@ describe("release navigation", () => {
       />,
     );
 
-    expect(screen.getByRole("tab", { name: "Бэклог" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "План" })).toHaveAttribute(
-      "aria-selected",
-      "true",
+    expect(screen.getByRole("link", { name: "Бэклог" })).toHaveAttribute(
+      "href",
+      "/projects/PM/backlog",
     );
-    expect(screen.getByRole("tab", { name: "Ресурсы" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "План" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(screen.getByRole("link", { name: "Ресурсы" })).toHaveAttribute(
+      "href",
+      "/projects/PM/resources",
+    );
   });
 
   it("открывает модуль настроек из sidebar", async () => {
@@ -77,7 +83,7 @@ describe("release navigation", () => {
     );
 
     await userEvent.click(
-      screen.getByRole("button", { name: "Открыть настройки" }),
+      screen.getByRole("link", { name: "Открыть настройки" }),
     );
     expect(onNavigate).toHaveBeenCalledWith("SETTINGS");
     expect(onOpenDataManagement).not.toHaveBeenCalled();
@@ -102,7 +108,7 @@ describe("release navigation", () => {
     );
 
     await userEvent.click(
-      within(view.container).getByRole("button", { name: "Ресурсы" }),
+      within(view.container).getByRole("link", { name: "Ресурсы" }),
     );
     expect(onNavigate).toHaveBeenCalledWith("RESOURCES");
   });

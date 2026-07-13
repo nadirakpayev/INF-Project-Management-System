@@ -5,7 +5,12 @@ import CornerDownRight from "lucide-react/dist/esm/icons/corner-down-right.mjs";
 import ListTree from "lucide-react/dist/esm/icons/list-tree.mjs";
 import LockKeyhole from "lucide-react/dist/esm/icons/lock-keyhole.mjs";
 import { useState } from "react";
+import type { MouseEvent } from "react";
 
+import {
+  shouldHandleClientNavigation,
+  workItemRoutePath,
+} from "../../app/routes";
 import { Avatar } from "../../components/ui/Avatar";
 import { Badge } from "../../components/ui/Badge";
 import { IconButton } from "../../components/ui/IconButton";
@@ -27,6 +32,15 @@ interface WorkItemListProps {
 
 function dueSortValue(view: WorkItemView): string {
   return view.item.dueDate ?? "9999-12-31";
+}
+
+function handleWorkItemClick(
+  event: MouseEvent<HTMLAnchorElement>,
+  onOpen: () => void,
+) {
+  if (!shouldHandleClientNavigation(event)) return;
+  event.preventDefault();
+  onOpen();
 }
 
 export function WorkItemList({
@@ -86,11 +100,13 @@ export function WorkItemList({
             return (
               <tr key={view.item.id} data-selected={view.item.id === selectedItemId}>
                 <td>
-                  <button
+                  <a
                     className="work-list__item"
-                    type="button"
+                    href={workItemRoutePath(view.key)}
                     data-work-item-id={view.item.id}
-                    onClick={() => onOpenItem(view.item.id)}
+                    onClick={(event) =>
+                      handleWorkItemClick(event, () => onOpenItem(view.item.id))
+                    }
                   >
                     <span className="work-list__item-key">
                       <WorkItemTypeIcon type={view.type} size={14} />
@@ -112,7 +128,7 @@ export function WorkItemList({
                         </span>
                       ) : null}
                     </small>
-                  </button>
+                  </a>
                 </td>
                 <td>
                   <Badge withDot tone={view.status.category === "DONE" ? "success" : view.status.category === "IN_PROGRESS" ? "accent" : "neutral"}>
@@ -171,10 +187,12 @@ export function WorkItemList({
               key={view.item.id}
               data-selected={view.item.id === selectedItemId}
             >
-              <button
-                type="button"
+              <a
+                href={workItemRoutePath(view.key)}
                 data-work-item-id={view.item.id}
-                onClick={() => onOpenItem(view.item.id)}
+                onClick={(event) =>
+                  handleWorkItemClick(event, () => onOpenItem(view.item.id))
+                }
               >
                 <span className="work-list__item-key">
                   <WorkItemTypeIcon type={view.type} size={14} />
@@ -210,7 +228,7 @@ export function WorkItemList({
                   ) : null}
                   <span>{formatShortDate(view.item.dueDate)}</span>
                 </span>
-              </button>
+              </a>
             </article>
           );
         })}
