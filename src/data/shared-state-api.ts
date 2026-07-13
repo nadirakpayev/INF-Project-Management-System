@@ -82,7 +82,7 @@ export class SharedStateApi {
 
   constructor(options: SharedStateApiOptions = {}) {
     this.baseUrl = normalizeBaseUrl(options.baseUrl ?? "/api");
-    this.fetcher = options.fetcher ?? fetch;
+    this.fetcher = options.fetcher ?? globalThis.fetch.bind(globalThis);
     this.timeoutMs = options.timeoutMs ?? 12_000;
   }
 

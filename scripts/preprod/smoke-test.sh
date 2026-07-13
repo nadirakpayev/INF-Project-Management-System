@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-base_url=${INF_PROJECT_SMOKE_URL:-http://127.0.0.1}
+base_url=${INF_PROJECT_SMOKE_URL:-http://127.0.0.1:8081}
 
 assert_response_contains() {
   local path=$1

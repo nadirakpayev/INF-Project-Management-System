@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createSeedState, SEED_IDS } from "./seed";
 import {
@@ -24,6 +24,23 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe("SharedStateApi", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("binds the browser fetch receiver when no fetcher is injected", async () => {
+    const expected = snapshot(4);
+    const nativeLikeFetch = vi.fn<typeof fetch>(function (this: unknown) {
+      if (this !== globalThis) throw new TypeError("Illegal invocation");
+      return Promise.resolve(jsonResponse(expected));
+    });
+    vi.stubGlobal("fetch", nativeLikeFetch);
+    const api = new SharedStateApi();
+
+    await expect(api.getState()).resolves.toEqual(expected);
+    expect(nativeLikeFetch.mock.contexts[0]).toBe(globalThis);
+  });
+
   it("sends revision and idempotency key with a command batch", async () => {
     const expected = snapshot(4);
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(expected));

@@ -2,7 +2,7 @@
 
 Дата: 2026-07-13
 
-Развёрнутый тег: `v0.8.0-preprod.5`.
+Развёрнутый тег: `v0.8.0-preprod.6`.
 
 ## Результат
 
@@ -23,8 +23,9 @@
 - блокировка повторного submit для создания, сохранения, комментариев, worklogs и таймеров;
 - polling общего состояния раз в 5 секунд на видимой вкладке;
 - fail-closed экран при недоступности PREPROD вместо скрытого перехода на localStorage;
+- исправлена загрузка общего состояния в Chrome: нативный `fetch` вызывается с корректным browser receiver, регрессионный тест воспроизводит прежний `Illegal invocation`;
 - Docker Compose для `web`, `api`, `db`, health checks и локальная ротация stdout/stderr;
-- хостовый Nginx на порту 80 с allowlist частных офисных/VPN-диапазонов, контейнерный web только на `127.0.0.1:8080`;
+- хостовый Nginx на порту 8081 с allowlist частных офисных/VPN-диапазонов, контейнерный web только на `127.0.0.1:8080`;
 - повторяемые bootstrap/deploy/rollback/smoke-test scripts с автоматическим восстановлением предыдущего состояния;
 - `inf-project-preprod.service` для штатного `start/stop/restart/status`, автозапуска после reboot и ожидания полной готовности Compose-стека;
 - стабильный service wrapper, который запускает только images подтверждённого SHA без build/pull, и общий lifecycle lock для deploy/rollback/systemd;
@@ -65,6 +66,6 @@
 - конкурирующие изменения не приводят к lost update;
 - таймеры и worklogs сохраняются после reload и restart;
 - systemd unit включён, активен и успешно проходит `stop/start/restart` без изменения общего состояния;
-- `/healthz`, `/api/health/live`, `/api/health/ready`, `/api/state` отвечают успешно;
+- на внешнем порту 8081 `/healthz`, `/api/health/live`, `/api/health/ready`, `/api/state` отвечают успешно;
 - порты API и контейнерного PostgreSQL не доступны из LAN;
 - импорт и сброс общего состояния недоступны.

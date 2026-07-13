@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart LR
-  C["Браузеры коллег в офисной сети"] --> H["Host Nginx :80"]
+  C["Браузеры коллег в офисной сети"] --> H["Host Nginx :8081"]
   H --> W["Container Nginx 127.0.0.1:8080"]
   W --> A["Fastify API :3000, internal"]
   A --> P["PostgreSQL 16 :5432, internal volume"]
@@ -17,7 +17,7 @@ flowchart LR
 - Ubuntu 22.04, x86_64, kernel `6.8.0-124-generic`;
 - 2 vCPU, 3916 MB RAM;
 - диск 39 GB, свободно около 7.9 GB до установки Docker;
-- host Nginx 1.18 уже слушает `0.0.0.0:80` и показывает default site;
+- host Nginx 1.18 принимает трафик INF Project на `0.0.0.0:8081`; порт 80 приложением не используется;
 - PostgreSQL 11 слушает только `127.0.0.1:5432`, содержит базы `postgres` и `jiradb`;
 - Docker, Compose, Git, curl и Node.js изначально отсутствуют;
 - SSH и sudo с текущей учётной записью работают.
@@ -52,10 +52,10 @@ exit
 После публикации точного тега релиза:
 
 ```bash
-git clone --branch v0.8.0-preprod.5 --single-branch \
+git clone --branch v0.8.0-preprod.6 --single-branch \
   https://github.com/nadirakpayev/INF-Project-Management-System.git \
   /tmp/inf-project-release
-/tmp/inf-project-release/scripts/preprod/deploy.sh v0.8.0-preprod.5
+/tmp/inf-project-release/scripts/preprod/deploy.sh v0.8.0-preprod.6
 sudo /opt/inf-project/current/scripts/preprod/install-service.sh
 ```
 
@@ -116,15 +116,15 @@ docker compose \
   -f /opt/inf-project/current/compose.preprod.yaml \
   ps
 
-curl -fsS http://127.0.0.1/api/health/ready
-curl -fsS http://127.0.0.1/api/state >/dev/null
+curl -fsS http://127.0.0.1:8081/api/health/ready
+curl -fsS http://127.0.0.1:8081/api/state >/dev/null
 ss -ltn
 df -h /
 ```
 
 Ручная приёмка из двух разных браузеров:
 
-1. выбрать разные демо-профили;
+1. открыть `http://<vm>:8081` и выбрать разные демо-профили;
 2. создать или изменить задачу в первом браузере;
 3. убедиться, что второй увидел изменение не позднее чем через 5 секунд;
 4. запустить таймер, обновить страницу и остановить таймер;

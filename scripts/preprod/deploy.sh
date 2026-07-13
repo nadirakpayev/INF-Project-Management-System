@@ -232,17 +232,10 @@ fi
 
 site_available=/etc/nginx/sites-available/inf-project-preprod
 site_enabled=/etc/nginx/sites-enabled/inf-project-preprod
-default_enabled=/etc/nginx/sites-enabled/default
-default_target=""
 site_enabled_target=""
 site_backup=$(mktemp)
 site_existed=false
 site_was_enabled=false
-default_was_enabled=false
-if [[ -L ${default_enabled} ]]; then
-  default_target=$(readlink "${default_enabled}")
-  default_was_enabled=true
-fi
 if [[ -L ${site_enabled} ]]; then
   site_enabled_target=$(readlink "${site_enabled}")
   site_was_enabled=true
@@ -263,11 +256,6 @@ restore_nginx_configuration() {
   else
     sudo rm -f "${site_enabled}"
   fi
-  if [[ ${default_was_enabled} == true ]]; then
-    sudo ln -sfn "${default_target}" "${default_enabled}"
-  else
-    sudo rm -f "${default_enabled}"
-  fi
   sudo nginx -t
   sudo systemctl reload nginx
 }
@@ -275,7 +263,6 @@ restore_nginx_configuration() {
 if ! {
   sudo install -m 0644 "${release_dir}/infra/nginx/host-preprod.conf" "${site_available}"
   sudo ln -sfn "${site_available}" "${site_enabled}"
-  sudo rm -f "${default_enabled}"
   sudo nginx -t
   sudo systemctl reload nginx
   "${release_dir}/scripts/preprod/smoke-test.sh"
