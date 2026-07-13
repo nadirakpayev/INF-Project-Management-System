@@ -1,0 +1,707 @@
+import type { DomainCommand } from "../src/domain/commands";
+import type { DomainState } from "../src/domain/types";
+
+const MAX_COMMANDS_PER_REQUEST = 50;
+const MAX_REQUEST_ID_LENGTH = 128;
+const MAX_ID_LENGTH = 512;
+const MAX_TEXT_LENGTH = 250_000;
+const MAX_STRING_ARRAY_LENGTH = 10_000;
+
+const COMMAND_TYPES = [
+  "ADD_WORKSPACE_USER",
+  "UPDATE_USER",
+  "SET_USER_ROLE",
+  "SET_USER_STATUS",
+  "CREATE_PROJECT",
+  "UPDATE_PROJECT",
+  "ARCHIVE_PROJECT",
+  "CREATE_STAGE",
+  "UPDATE_STAGE",
+  "REORDER_STAGES",
+  "DELETE_STAGE",
+  "CREATE_WORK_ITEM",
+  "UPDATE_WORK_ITEM",
+  "ARCHIVE_WORK_ITEM",
+  "TRANSITION_WORK_ITEM",
+  "SET_PLANNING_BUCKET",
+  "ADD_COMMENT",
+  "LOG_WORK",
+  "UPDATE_WORKLOG",
+  "DELETE_WORKLOG",
+  "START_TIMER",
+  "STOP_TIMER",
+  "DISCARD_TIMER",
+  "SCHEDULE_WORK_ITEM",
+] as const;
+
+type RemoteCommandType = (typeof COMMAND_TYPES)[number];
+type JsonObject = Record<string, unknown>;
+
+export class ApiInputError extends Error {
+  readonly code = "INVALID_REQUEST";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "ApiInputError";
+  }
+}
+
+export interface ValidatedCommandRequest {
+  requestId: string;
+  expectedRevision: number;
+  commands: DomainCommand[];
+  actorId: string;
+}
+
+function isObject(value: unknown): value is JsonObject {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function requireObject(value: unknown, path: string): JsonObject {
+  if (!isObject(value)) {
+    throw new ApiInputError(`${path} должен быть объектом.`);
+  }
+  return value;
+}
+
+function assertAllowedKeys(
+  object: JsonObject,
+  allowedKeys: readonly string[],
+  path: string,
+): void {
+  const allowed = new Set(allowedKeys);
+  const unknownKey = Object.keys(object).find((key) => !allowed.has(key));
+  if (unknownKey) {
+    throw new ApiInputError(`${path}.${unknownKey} не поддерживается.`);
+  }
+}
+
+function requireString(
+  object: JsonObject,
+  key: string,
+  path: string,
+  maxLength = MAX_TEXT_LENGTH,
+): string {
+  const value = object[key];
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new ApiInputError(`${path}.${key} должен быть непустой строкой.`);
+  }
+  if (value.length > maxLength) {
+    throw new ApiInputError(`${path}.${key} превышает допустимую длину.`);
+  }
+  return value;
+}
+
+function optionalString(
+  object: JsonObject,
+  key: string,
+  path: string,
+  options: { nullable?: boolean; maxLength?: number } = {},
+): void {
+  const value = object[key];
+  if (value === undefined || (options.nullable && value === null)) {
+    return;
+  }
+  if (typeof value !== "string") {
+    throw new ApiInputError(`${path}.${key} должен быть строкой.`);
+  }
+  if (value.length > (options.maxLength ?? MAX_TEXT_LENGTH)) {
+    throw new ApiInputError(`${path}.${key} превышает допустимую длину.`);
+  }
+}
+
+function requireId(object: JsonObject, key: string, path: string): string {
+  return requireString(object, key, path, MAX_ID_LENGTH);
+}
+
+function optionalId(
+  object: JsonObject,
+  key: string,
+  path: string,
+  nullable = false,
+): void {
+  optionalString(object, key, path, {
+    nullable,
+    maxLength: MAX_ID_LENGTH,
+  });
+}
+
+function requireInteger(
+  object: JsonObject,
+  key: string,
+  path: string,
+  minimum?: number,
+): number {
+  const value = object[key];
+  if (!Number.isSafeInteger(value)) {
+    throw new ApiInputError(`${path}.${key} должен быть целым числом.`);
+  }
+  const result = value as number;
+  if (minimum !== undefined && result < minimum) {
+    throw new ApiInputError(`${path}.${key} должен быть не меньше ${minimum}.`);
+  }
+  return result;
+}
+
+function optionalInteger(
+  object: JsonObject,
+  key: string,
+  path: string,
+  options: { nullable?: boolean; minimum?: number } = {},
+): void {
+  const value = object[key];
+  if (value === undefined || (options.nullable && value === null)) {
+    return;
+  }
+  requireInteger(object, key, path, options.minimum);
+}
+
+function requireEnum(
+  object: JsonObject,
+  key: string,
+  allowedValues: readonly string[],
+  path: string,
+): void {
+  const value = requireString(object, key, path, 128);
+  if (!allowedValues.includes(value)) {
+    throw new ApiInputError(`${path}.${key} содержит неподдерживаемое значение.`);
+  }
+}
+
+function optionalEnum(
+  object: JsonObject,
+  key: string,
+  allowedValues: readonly string[],
+  path: string,
+): void {
+  if (object[key] !== undefined) {
+    requireEnum(object, key, allowedValues, path);
+  }
+}
+
+function validateStringArray(
+  object: JsonObject,
+  key: string,
+  path: string,
+  required: boolean,
+): void {
+  const value = object[key];
+  if (value === undefined && !required) {
+    return;
+  }
+  if (!Array.isArray(value) || value.length > MAX_STRING_ARRAY_LENGTH) {
+    throw new ApiInputError(`${path}.${key} должен быть допустимым массивом строк.`);
+  }
+  for (const item of value) {
+    if (typeof item !== "string" || item.length > MAX_TEXT_LENGTH) {
+      throw new ApiInputError(`${path}.${key} должен содержать только строки.`);
+    }
+  }
+}
+
+function validateActorCommand(
+  command: JsonObject,
+  path: string,
+  allowedKeys: readonly string[],
+): string {
+  assertAllowedKeys(command, ["type", "actorId", ...allowedKeys], path);
+  return requireId(command, "actorId", path);
+}
+
+function validateUserInput(input: JsonObject, path: string): void {
+  assertAllowedKeys(
+    input,
+    [
+      "id",
+      "workspaceMemberId",
+      "teamMemberId",
+      "workspaceId",
+      "teamId",
+      "displayName",
+      "email",
+      "role",
+      "jobTitle",
+      "avatarColor",
+      "capacityMinutesPerDay",
+    ],
+    path,
+  );
+  optionalId(input, "id", path);
+  optionalId(input, "workspaceMemberId", path);
+  optionalId(input, "teamMemberId", path);
+  requireId(input, "workspaceId", path);
+  optionalId(input, "teamId", path);
+  requireString(input, "displayName", path);
+  requireString(input, "email", path);
+  requireEnum(input, "role", ["ADMIN", "MANAGER", "MEMBER", "VIEWER"], path);
+  optionalString(input, "jobTitle", path);
+  optionalString(input, "avatarColor", path);
+  optionalInteger(input, "capacityMinutesPerDay", path, { minimum: 0 });
+}
+
+function validateUpdateUserInput(input: JsonObject, path: string): void {
+  assertAllowedKeys(
+    input,
+    [
+      "displayName",
+      "email",
+      "jobTitle",
+      "avatarColor",
+      "capacityMinutesPerDay",
+    ],
+    path,
+  );
+  optionalString(input, "displayName", path);
+  optionalString(input, "email", path);
+  optionalString(input, "jobTitle", path, { nullable: true });
+  optionalString(input, "avatarColor", path, { nullable: true });
+  optionalInteger(input, "capacityMinutesPerDay", path, {
+    nullable: true,
+    minimum: 0,
+  });
+}
+
+function validateCreateProjectInput(input: JsonObject, path: string): void {
+  assertAllowedKeys(
+    input,
+    [
+      "id",
+      "workspaceId",
+      "teamId",
+      "key",
+      "name",
+      "ownerId",
+      "status",
+      "health",
+      "typeSchemeId",
+      "workflowSchemeId",
+      "summary",
+      "description",
+      "startDate",
+      "targetDate",
+      "color",
+    ],
+    path,
+  );
+  optionalId(input, "id", path);
+  requireId(input, "workspaceId", path);
+  requireId(input, "teamId", path);
+  requireString(input, "key", path);
+  requireString(input, "name", path);
+  requireId(input, "ownerId", path);
+  optionalEnum(input, "status", ["PLANNED", "ACTIVE", "PAUSED", "COMPLETED"], path);
+  optionalEnum(input, "health", ["ON_TRACK", "AT_RISK", "OFF_TRACK", "PAUSED", "DONE"], path);
+  optionalId(input, "typeSchemeId", path);
+  optionalId(input, "workflowSchemeId", path);
+  optionalString(input, "summary", path);
+  optionalString(input, "description", path);
+  optionalString(input, "startDate", path);
+  optionalString(input, "targetDate", path);
+  optionalString(input, "color", path);
+}
+
+function validateUpdateProjectInput(input: JsonObject, path: string): void {
+  assertAllowedKeys(
+    input,
+    [
+      "key",
+      "name",
+      "ownerId",
+      "status",
+      "health",
+      "summary",
+      "description",
+      "startDate",
+      "targetDate",
+      "color",
+    ],
+    path,
+  );
+  optionalString(input, "key", path);
+  optionalString(input, "name", path);
+  optionalId(input, "ownerId", path);
+  optionalEnum(input, "status", ["PLANNED", "ACTIVE", "PAUSED", "COMPLETED"], path);
+  optionalEnum(input, "health", ["ON_TRACK", "AT_RISK", "OFF_TRACK", "PAUSED", "DONE"], path);
+  for (const key of ["summary", "description", "startDate", "targetDate", "color"] as const) {
+    optionalString(input, key, path, { nullable: true });
+  }
+}
+
+function validateCreateStageInput(input: JsonObject, path: string): void {
+  assertAllowedKeys(
+    input,
+    ["id", "projectId", "title", "startDate", "endDate", "description", "sequence"],
+    path,
+  );
+  optionalId(input, "id", path);
+  requireId(input, "projectId", path);
+  requireString(input, "title", path);
+  requireString(input, "startDate", path);
+  requireString(input, "endDate", path);
+  optionalString(input, "description", path);
+  optionalInteger(input, "sequence", path, { minimum: 1 });
+}
+
+function validateUpdateStageInput(input: JsonObject, path: string): void {
+  assertAllowedKeys(input, ["title", "startDate", "endDate", "description"], path);
+  optionalString(input, "title", path);
+  optionalString(input, "startDate", path);
+  optionalString(input, "endDate", path);
+  optionalString(input, "description", path, { nullable: true });
+}
+
+function validateCreateWorkItemInput(input: JsonObject, path: string): void {
+  assertAllowedKeys(
+    input,
+    [
+      "id",
+      "projectId",
+      "title",
+      "typeId",
+      "statusId",
+      "reporterId",
+      "priority",
+      "planningBucket",
+      "description",
+      "assigneeId",
+      "startDate",
+      "dueDate",
+      "originalEstimateMinutes",
+      "remainingEstimateMinutes",
+      "labels",
+      "parentId",
+      "directStageId",
+    ],
+    path,
+  );
+  optionalId(input, "id", path);
+  requireId(input, "projectId", path);
+  requireString(input, "title", path);
+  for (const key of ["typeId", "statusId", "reporterId", "assigneeId", "parentId", "directStageId"] as const) {
+    optionalId(input, key, path);
+  }
+  optionalEnum(input, "priority", ["NO_PRIORITY", "LOW", "MEDIUM", "HIGH", "URGENT"], path);
+  optionalEnum(input, "planningBucket", ["BACKLOG", "ACTIVE"], path);
+  optionalString(input, "description", path);
+  optionalString(input, "startDate", path);
+  optionalString(input, "dueDate", path);
+  optionalInteger(input, "originalEstimateMinutes", path, { minimum: 0 });
+  optionalInteger(input, "remainingEstimateMinutes", path, { minimum: 0 });
+  validateStringArray(input, "labels", path, false);
+}
+
+function validateUpdateWorkItemInput(input: JsonObject, path: string): void {
+  assertAllowedKeys(
+    input,
+    [
+      "title",
+      "typeId",
+      "description",
+      "assigneeId",
+      "priority",
+      "startDate",
+      "dueDate",
+      "originalEstimateMinutes",
+      "remainingEstimateMinutes",
+      "labels",
+      "parentId",
+      "directStageId",
+    ],
+    path,
+  );
+  optionalString(input, "title", path);
+  optionalId(input, "typeId", path);
+  optionalString(input, "description", path, { nullable: true });
+  optionalId(input, "assigneeId", path, true);
+  optionalEnum(input, "priority", ["NO_PRIORITY", "LOW", "MEDIUM", "HIGH", "URGENT"], path);
+  optionalString(input, "startDate", path, { nullable: true });
+  optionalString(input, "dueDate", path, { nullable: true });
+  optionalInteger(input, "originalEstimateMinutes", path, { nullable: true, minimum: 0 });
+  optionalInteger(input, "remainingEstimateMinutes", path, { nullable: true, minimum: 0 });
+  validateStringArray(input, "labels", path, false);
+  optionalId(input, "parentId", path, true);
+  optionalId(input, "directStageId", path, true);
+}
+
+function validateLogWorkInput(input: JsonObject, path: string): void {
+  assertAllowedKeys(
+    input,
+    [
+      "id",
+      "workDate",
+      "durationMinutes",
+      "description",
+      "remainingEstimateMode",
+      "remainingEstimateMinutes",
+    ],
+    path,
+  );
+  optionalId(input, "id", path);
+  requireString(input, "workDate", path);
+  requireInteger(input, "durationMinutes", path, 1);
+  optionalString(input, "description", path);
+  requireEnum(input, "remainingEstimateMode", ["AUTO", "KEEP", "SET"], path);
+  optionalInteger(input, "remainingEstimateMinutes", path, { minimum: 0 });
+}
+
+function validateUpdateWorklogInput(input: JsonObject, path: string): void {
+  assertAllowedKeys(
+    input,
+    [
+      "workDate",
+      "durationMinutes",
+      "description",
+      "remainingEstimateMode",
+      "remainingEstimateMinutes",
+    ],
+    path,
+  );
+  optionalString(input, "workDate", path);
+  optionalInteger(input, "durationMinutes", path, { minimum: 1 });
+  optionalString(input, "description", path, { nullable: true });
+  optionalEnum(input, "remainingEstimateMode", ["AUTO", "KEEP", "SET"], path);
+  optionalInteger(input, "remainingEstimateMinutes", path, { minimum: 0 });
+}
+
+function validateCommand(value: unknown, index: number): { command: DomainCommand; actorId: string } {
+  const path = `commands[${index}]`;
+  const command = requireObject(value, path);
+  const type = requireString(command, "type", path, 64);
+
+  if (type === "SET_CURRENT_USER") {
+    throw new ApiInputError("SET_CURRENT_USER является локальной настройкой клиента и не принимается API.");
+  }
+  if (!COMMAND_TYPES.includes(type as RemoteCommandType)) {
+    throw new ApiInputError(`${path}.type содержит неизвестную команду.`);
+  }
+
+  let actorId: string;
+  switch (type as RemoteCommandType) {
+    case "ADD_WORKSPACE_USER": {
+      actorId = validateActorCommand(command, path, ["input"]);
+      validateUserInput(requireObject(command.input, `${path}.input`), `${path}.input`);
+      break;
+    }
+    case "UPDATE_USER": {
+      actorId = validateActorCommand(command, path, ["workspaceId", "userId", "input"]);
+      requireId(command, "workspaceId", path);
+      requireId(command, "userId", path);
+      validateUpdateUserInput(requireObject(command.input, `${path}.input`), `${path}.input`);
+      break;
+    }
+    case "SET_USER_ROLE": {
+      actorId = validateActorCommand(command, path, ["workspaceId", "userId", "role"]);
+      requireId(command, "workspaceId", path);
+      requireId(command, "userId", path);
+      requireEnum(command, "role", ["ADMIN", "MANAGER", "MEMBER", "VIEWER"], path);
+      break;
+    }
+    case "SET_USER_STATUS": {
+      actorId = validateActorCommand(command, path, ["workspaceId", "userId", "status"]);
+      requireId(command, "workspaceId", path);
+      requireId(command, "userId", path);
+      requireEnum(command, "status", ["ACTIVE", "INACTIVE"], path);
+      break;
+    }
+    case "CREATE_PROJECT": {
+      actorId = validateActorCommand(command, path, ["input"]);
+      validateCreateProjectInput(requireObject(command.input, `${path}.input`), `${path}.input`);
+      break;
+    }
+    case "UPDATE_PROJECT": {
+      actorId = validateActorCommand(command, path, ["projectId", "input"]);
+      requireId(command, "projectId", path);
+      validateUpdateProjectInput(requireObject(command.input, `${path}.input`), `${path}.input`);
+      break;
+    }
+    case "ARCHIVE_PROJECT": {
+      actorId = validateActorCommand(command, path, ["projectId"]);
+      requireId(command, "projectId", path);
+      break;
+    }
+    case "CREATE_STAGE": {
+      actorId = validateActorCommand(command, path, ["input"]);
+      validateCreateStageInput(requireObject(command.input, `${path}.input`), `${path}.input`);
+      break;
+    }
+    case "UPDATE_STAGE": {
+      actorId = validateActorCommand(command, path, ["stageId", "input"]);
+      requireId(command, "stageId", path);
+      validateUpdateStageInput(requireObject(command.input, `${path}.input`), `${path}.input`);
+      break;
+    }
+    case "REORDER_STAGES": {
+      actorId = validateActorCommand(command, path, ["projectId", "orderedStageIds"]);
+      requireId(command, "projectId", path);
+      validateStringArray(command, "orderedStageIds", path, true);
+      break;
+    }
+    case "DELETE_STAGE": {
+      actorId = validateActorCommand(command, path, ["stageId"]);
+      requireId(command, "stageId", path);
+      break;
+    }
+    case "CREATE_WORK_ITEM": {
+      actorId = validateActorCommand(command, path, ["input"]);
+      validateCreateWorkItemInput(requireObject(command.input, `${path}.input`), `${path}.input`);
+      break;
+    }
+    case "UPDATE_WORK_ITEM": {
+      actorId = validateActorCommand(command, path, ["workItemId", "input"]);
+      requireId(command, "workItemId", path);
+      validateUpdateWorkItemInput(requireObject(command.input, `${path}.input`), `${path}.input`);
+      break;
+    }
+    case "ARCHIVE_WORK_ITEM": {
+      actorId = validateActorCommand(command, path, ["workItemId"]);
+      requireId(command, "workItemId", path);
+      break;
+    }
+    case "TRANSITION_WORK_ITEM": {
+      actorId = validateActorCommand(command, path, ["workItemId", "transitionId"]);
+      requireId(command, "workItemId", path);
+      requireId(command, "transitionId", path);
+      break;
+    }
+    case "SET_PLANNING_BUCKET": {
+      actorId = validateActorCommand(command, path, ["workItemId", "planningBucket"]);
+      requireId(command, "workItemId", path);
+      requireEnum(command, "planningBucket", ["BACKLOG", "ACTIVE"], path);
+      break;
+    }
+    case "ADD_COMMENT": {
+      actorId = validateActorCommand(command, path, ["workItemId", "body", "commentId"]);
+      requireId(command, "workItemId", path);
+      requireString(command, "body", path);
+      optionalId(command, "commentId", path);
+      break;
+    }
+    case "LOG_WORK": {
+      actorId = validateActorCommand(command, path, ["workItemId", "input"]);
+      requireId(command, "workItemId", path);
+      validateLogWorkInput(requireObject(command.input, `${path}.input`), `${path}.input`);
+      break;
+    }
+    case "UPDATE_WORKLOG": {
+      actorId = validateActorCommand(command, path, ["worklogId", "input"]);
+      requireId(command, "worklogId", path);
+      validateUpdateWorklogInput(requireObject(command.input, `${path}.input`), `${path}.input`);
+      break;
+    }
+    case "DELETE_WORKLOG": {
+      actorId = validateActorCommand(command, path, ["worklogId"]);
+      requireId(command, "worklogId", path);
+      break;
+    }
+    case "START_TIMER": {
+      actorId = validateActorCommand(command, path, ["workItemId"]);
+      requireId(command, "workItemId", path);
+      break;
+    }
+    case "STOP_TIMER": {
+      actorId = validateActorCommand(command, path, ["description"]);
+      optionalString(command, "description", path);
+      break;
+    }
+    case "DISCARD_TIMER": {
+      actorId = validateActorCommand(command, path, []);
+      break;
+    }
+    case "SCHEDULE_WORK_ITEM": {
+      actorId = validateActorCommand(command, path, ["workItemId", "assigneeId", "startDate", "dueDate"]);
+      requireId(command, "workItemId", path);
+      requireId(command, "assigneeId", path);
+      requireString(command, "startDate", path);
+      requireString(command, "dueDate", path);
+      break;
+    }
+  }
+
+  return { command: command as DomainCommand, actorId };
+}
+
+export function validateCommandRequest(body: unknown): ValidatedCommandRequest {
+  const request = requireObject(body, "body");
+  assertAllowedKeys(request, ["requestId", "expectedRevision", "commands"], "body");
+  const requestId = requireString(request, "requestId", "body", MAX_REQUEST_ID_LENGTH);
+  const expectedRevision = requireInteger(request, "expectedRevision", "body", 0);
+  if (!Array.isArray(request.commands)) {
+    throw new ApiInputError("body.commands должен быть массивом.");
+  }
+  if (request.commands.length === 0 || request.commands.length > MAX_COMMANDS_PER_REQUEST) {
+    throw new ApiInputError(
+      `body.commands должен содержать от 1 до ${MAX_COMMANDS_PER_REQUEST} команд.`,
+    );
+  }
+
+  const validated = request.commands.map(validateCommand);
+  const actorId = validated[0].actorId;
+  if (validated.some((entry) => entry.actorId !== actorId)) {
+    throw new ApiInputError("Все команды одного запроса должны иметь одинаковый actorId.");
+  }
+
+  return {
+    requestId,
+    expectedRevision,
+    commands: validated.map((entry) => entry.command),
+    actorId,
+  };
+}
+
+export function validateReplacementBody(body: unknown): DomainState {
+  const request = requireObject(body, "body");
+  assertAllowedKeys(request, ["state"], "body");
+  const state = requireObject(request.state, "body.state");
+  const requiredArrays = [
+    "workspaces",
+    "users",
+    "workspaceMembers",
+    "teams",
+    "teamMembers",
+    "projects",
+    "stages",
+    "workItemTypes",
+    "workItemTypeSchemes",
+    "workflows",
+    "workflowStatuses",
+    "workflowTransitions",
+    "workflowSchemes",
+    "boardColumns",
+    "workItems",
+    "comments",
+    "worklogs",
+    "activeTimers",
+    "activityEvents",
+  ] as const;
+
+  requireInteger(state, "schemaVersion", "body.state", 1);
+  requireString(state, "seededAt", "body.state");
+  requireId(state, "currentUserId", "body.state");
+  for (const key of requiredArrays) {
+    if (!Array.isArray(state[key])) {
+      throw new ApiInputError(`body.state.${key} должен быть массивом.`);
+    }
+  }
+  assertSafeJsonObject(state, "body.state");
+  return JSON.parse(JSON.stringify(state)) as DomainState;
+}
+
+function assertSafeJsonObject(value: unknown, path: string): void {
+  if (Array.isArray(value)) {
+    value.forEach((entry, index) => assertSafeJsonObject(entry, `${path}[${index}]`));
+    return;
+  }
+  if (!isObject(value)) {
+    return;
+  }
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === "__proto__" || key === "prototype" || key === "constructor") {
+      throw new ApiInputError(`${path}.${key} не поддерживается.`);
+    }
+    assertSafeJsonObject(entry, `${path}.${key}`);
+  }
+}

@@ -21,19 +21,23 @@ export interface SettingsDataSummary {
 }
 
 export interface DataSettingsPanelProps {
+  canReplaceData?: boolean;
   canManage: boolean;
   dataSummary: SettingsDataSummary;
   hasRecovery?: boolean;
   onOpenDataManagement: () => void;
   onResetDemo: () => void;
+  sharedMode?: boolean;
 }
 
 export function DataSettingsPanel({
+  canReplaceData = true,
   canManage,
   dataSummary,
   hasRecovery = false,
   onOpenDataManagement,
   onResetDemo,
+  sharedMode = false,
 }: DataSettingsPanelProps) {
   const [resetOpen, setResetOpen] = useState(false);
 
@@ -42,7 +46,11 @@ export function DataSettingsPanel({
       <header className="settings-panel__header">
         <div>
           <h1 id="settings-data-title">Данные</h1>
-          <p>Резервные копии, импорт и восстановление локальной рабочей области.</p>
+          <p>
+            {sharedMode
+              ? "Общие данные PREPROD и экспорт текущего состояния."
+              : "Резервные копии, импорт и восстановление локальной рабочей области."}
+          </p>
         </div>
       </header>
 
@@ -136,7 +144,7 @@ export function DataSettingsPanel({
           </div>
           <Button
             variant="secondary"
-            disabled={!canManage}
+            disabled={!canManage || (sharedMode && !canReplaceData)}
             onClick={onOpenDataManagement}
           >
             <Upload size={16} aria-hidden="true" />
@@ -155,7 +163,7 @@ export function DataSettingsPanel({
         </div>
         <Button
           variant="danger"
-          disabled={!canManage}
+          disabled={!canManage || !canReplaceData}
           onClick={() => setResetOpen(true)}
         >
           <RotateCcw size={16} aria-hidden="true" />
@@ -166,8 +174,9 @@ export function DataSettingsPanel({
       <div className="settings-data__notice" role="note">
         <Info size={19} aria-hidden="true" />
         <span>
-          Данные хранятся локально в этом браузере. Импорт автоматически создаёт
-          резервную копию текущего состояния.
+          {sharedMode
+            ? "Данные хранятся централизованно в PostgreSQL на PREPROD. Импорт и сброс отключены для защиты общей рабочей области."
+            : "Данные хранятся локально в этом браузере. Импорт автоматически создаёт резервную копию текущего состояния."}
         </span>
       </div>
 

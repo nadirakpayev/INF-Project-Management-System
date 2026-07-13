@@ -5,12 +5,13 @@ import Plus from "lucide-react/dist/esm/icons/plus.mjs";
 import Square from "lucide-react/dist/esm/icons/square.mjs";
 import Trash2 from "lucide-react/dist/esm/icons/trash-2.mjs";
 import X from "lucide-react/dist/esm/icons/x.mjs";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { Avatar } from "../../components/ui/Avatar";
 import { Button } from "../../components/ui/Button";
 import { IconButton } from "../../components/ui/IconButton";
 import { VisualSelect } from "../../components/ui/VisualSelect";
+import type { ActionResult } from "../../domain/action-result";
 import type {
   LogWorkInput,
   RemainingEstimateMode,
@@ -29,14 +30,14 @@ interface TimeTrackingSectionProps {
   canManageWorklogs: boolean;
   canTrackTime: boolean;
   currentUserId: EntityId;
-  onDeleteWorklog: (worklogId: EntityId) => boolean;
-  onDiscardTimer: () => boolean;
-  onLogWork: (input: LogWorkInput) => boolean;
+  onDeleteWorklog: (worklogId: EntityId) => ActionResult;
+  onDiscardTimer: () => ActionResult;
+  onLogWork: (input: LogWorkInput) => ActionResult;
   onOriginalEstimateChange: (value: string) => void;
   onRemainingEstimateChange: (value: string) => void;
-  onStartTimer: () => boolean;
-  onStopTimer: (description?: string) => boolean;
-  onUpdateWorklog: (worklogId: EntityId, input: UpdateWorklogInput) => boolean;
+  onStartTimer: () => ActionResult;
+  onStopTimer: (description?: string) => ActionResult;
+  onUpdateWorklog: (worklogId: EntityId, input: UpdateWorklogInput) => ActionResult;
   originalEstimate: string;
   remainingEstimate: string;
   users: User[];
@@ -107,6 +108,8 @@ export function TimeTrackingSection({
   const [formError, setFormError] = useState<WorklogFormError>();
   const [timerNote, setTimerNote] = useState("");
   const [now, setNow] = useState(() => Date.now());
+  const actionPendingRef = useRef(false);
+  const [actionPending, setActionPending] = useState(false);
 
   const taskWorklogs = useMemo(
     () =>
@@ -133,6 +136,18 @@ export function TimeTrackingSection({
     const interval = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(interval);
   }, [timerForThisTask]);
+
+  async function runAction(action: () => ActionResult): Promise<boolean> {
+    if (actionPendingRef.current) return false;
+    actionPendingRef.current = true;
+    setActionPending(true);
+    try {
+      return await action();
+    } finally {
+      actionPendingRef.current = false;
+      setActionPending(false);
+    }
+  }
 
   function closeForm() {
     setFormOpen(false);
@@ -161,7 +176,7 @@ export function TimeTrackingSection({
     setFormOpen(true);
   }
 
-  function submitWorklog() {
+  async function submitWorklog() {
     const durationMinutes = parseDuration(draft.duration);
     if (!durationMinutes) {
       setFormError({
@@ -179,21 +194,23 @@ export function TimeTrackingSection({
       return;
     }
 
-    const success = editingWorklogId
-      ? onUpdateWorklog(editingWorklogId, {
-          description: draft.description.trim() || null,
-          durationMinutes,
-          remainingEstimateMode: draft.remainingMode,
-          remainingEstimateMinutes: nextRemaining,
-          workDate: draft.workDate,
-        })
-      : onLogWork({
-          description: draft.description.trim() || undefined,
-          durationMinutes,
-          remainingEstimateMode: draft.remainingMode,
-          remainingEstimateMinutes: nextRemaining,
-          workDate: draft.workDate,
-        });
+    const success = await runAction(() =>
+      editingWorklogId
+        ? onUpdateWorklog(editingWorklogId, {
+            description: draft.description.trim() || null,
+            durationMinutes,
+            remainingEstimateMode: draft.remainingMode,
+            remainingEstimateMinutes: nextRemaining,
+            workDate: draft.workDate,
+          })
+        : onLogWork({
+            description: draft.description.trim() || undefined,
+            durationMinutes,
+            remainingEstimateMode: draft.remainingMode,
+            remainingEstimateMinutes: nextRemaining,
+            workDate: draft.workDate,
+          }),
+    );
 
     if (success) closeForm();
   }
@@ -243,6 +260,7 @@ export function TimeTrackingSection({
             <input
               aria-label="Описание работы таймера"
               name="timer-description"
+              disabled={actionPending}
               value={timerNote}
               placeholder="Что вы делаете?"
               onChange={(event) => setTimerNote(event.target.value)}
@@ -250,14 +268,24 @@ export function TimeTrackingSection({
             <Button
               size="sm"
               variant="primary"
+              loading={actionPending}
               onClick={() => {
-                if (onStopTimer(timerNote.trim() || undefined)) setTimerNote("");
+                void runAction(async () => {
+                  const success = await onStopTimer(timerNote.trim() || undefined);
+                  if (success) setTimerNote("");
+                  return success;
+                });
               }}
             >
               <Square size={13} fill="currentColor" aria-hidden="true" />
               Остановить и записать
             </Button>
-            <Button size="sm" variant="ghost" onClick={onDiscardTimer}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={actionPending}
+              onClick={() => void runAction(onDiscardTimer)}
+            >
               Сбросить
             </Button>
           </div>
@@ -267,17 +295,22 @@ export function TimeTrackingSection({
               size="sm"
               variant="primary"
               disabled={!canTrackTime || Boolean(activeTimer)}
+              loading={actionPending}
               title={
                 activeTimer
                   ? `Таймер уже запущен: ${activeTimerTaskLabel ?? "другая задача"}`
                   : undefined
               }
-              onClick={onStartTimer}
+              onClick={() => void runAction(onStartTimer)}
             >
               <Play size={14} fill="currentColor" aria-hidden="true" />
               Запустить таймер
             </Button>
-            <Button size="sm" disabled={!canTrackTime} onClick={openCreateForm}>
+            <Button
+              size="sm"
+              disabled={!canTrackTime || actionPending}
+              onClick={openCreateForm}
+            >
               <Plus size={14} aria-hidden="true" />
               Добавить запись
             </Button>
@@ -295,7 +328,12 @@ export function TimeTrackingSection({
         <section className="worklog-form" aria-label={editingWorklogId ? "Изменить запись времени" : "Добавить запись времени"}>
           <header>
             <strong>{editingWorklogId ? "Изменить запись времени" : "Добавить запись времени"}</strong>
-            <IconButton label="Закрыть форму" size="sm" onClick={closeForm}>
+            <IconButton
+              label="Закрыть форму"
+              size="sm"
+              disabled={actionPending}
+              onClick={closeForm}
+            >
               <X size={16} />
             </IconButton>
           </header>
@@ -393,8 +431,15 @@ export function TimeTrackingSection({
             </p>
           ) : null}
           <footer>
-            <Button size="sm" variant="ghost" onClick={closeForm}>Отмена</Button>
-            <Button size="sm" variant="primary" onClick={submitWorklog}>Сохранить</Button>
+            <Button size="sm" variant="ghost" disabled={actionPending} onClick={closeForm}>Отмена</Button>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={actionPending}
+              onClick={() => void submitWorklog()}
+            >
+              Сохранить
+            </Button>
           </footer>
         </section>
       ) : null}
@@ -419,6 +464,7 @@ export function TimeTrackingSection({
                   <IconButton
                     label={`Изменить запись ${formatDuration(worklog.durationMinutes)} от ${DATE_FORMATTER.format(new Date(`${worklog.workDate}T12:00:00`))}`}
                     size="sm"
+                    disabled={actionPending}
                     onClick={() => openEditForm(worklog)}
                   >
                     <Pencil size={15} />
@@ -427,8 +473,11 @@ export function TimeTrackingSection({
                     label={`Удалить запись ${formatDuration(worklog.durationMinutes)} от ${DATE_FORMATTER.format(new Date(`${worklog.workDate}T12:00:00`))}`}
                     size="sm"
                     variant="danger"
+                    disabled={actionPending}
                     onClick={() => {
-                      if (window.confirm("Удалить запись времени?")) onDeleteWorklog(worklog.id);
+                      if (window.confirm("Удалить запись времени?")) {
+                        void runAction(() => onDeleteWorklog(worklog.id));
+                      }
                     }}
                   >
                     <Trash2 size={15} />

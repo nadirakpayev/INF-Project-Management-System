@@ -244,18 +244,23 @@ function filterViews(
 
 export function App() {
   const {
+    canReplaceSharedState,
+    dataMode,
     dismissNotice,
     dismissRecovery,
     execute,
     executeMany,
     exportData,
     importData,
+    isReady,
     notice,
     previewImport,
     recovery,
     reset,
+    setSharedSyncPaused,
     showNotice,
     state,
+    syncStatus,
   } = useDomainStore();
 
   const [section, setSection] = useState<AppSection>(initialPreferences.section);
@@ -291,6 +296,22 @@ export function App() {
   const deferredSearch = useDeferredValue(search.trim().toLocaleLowerCase("ru"));
   const today = useLocalToday();
   const taskPanelAvailable = useTaskPanelAvailability();
+
+  const sharedSyncPaused =
+    selectedTaskDirty ||
+    Boolean(createDialog) ||
+    Boolean(projectDialog) ||
+    Boolean(stageDialog) ||
+    section === "SETTINGS";
+
+  useEffect(() => {
+    setSharedSyncPaused(sharedSyncPaused);
+  }, [setSharedSyncPaused, sharedSyncPaused]);
+
+  useEffect(
+    () => () => setSharedSyncPaused(false),
+    [setSharedSyncPaused],
+  );
 
   const activeProjects = state.projects.filter((project) => !project.archivedAt);
   const activeProjectIds = new Set(activeProjects.map((project) => project.id));
@@ -614,7 +635,7 @@ export function App() {
     setDataDialogOpen(true);
   }
 
-  function handleAddWorkspaceUser(values: UserDialogValues): boolean {
+  function handleAddWorkspaceUser(values: UserDialogValues): Promise<boolean> {
     const userId = `user-${globalThis.crypto?.randomUUID?.() ?? Date.now()}`;
     const commands: DomainCommand[] = [
       {
@@ -646,7 +667,7 @@ export function App() {
   function handleUpdateWorkspaceUser(
     userId: EntityId,
     values: UserDialogValues,
-  ): boolean {
+  ): Promise<boolean> {
     const commands: DomainCommand[] = [
       {
         type: "UPDATE_USER",
@@ -676,7 +697,7 @@ export function App() {
   function handleSetUserRole(
     userId: EntityId,
     role: WorkspaceRole,
-  ): boolean {
+  ): Promise<boolean> {
     return execute(
       {
         type: "SET_USER_ROLE",
@@ -692,7 +713,7 @@ export function App() {
   function handleSetUserStatus(
     userId: EntityId,
     status: "ACTIVE" | "INACTIVE",
-  ): boolean {
+  ): Promise<boolean> {
     return execute(
       {
         type: "SET_USER_STATUS",
@@ -707,10 +728,10 @@ export function App() {
     );
   }
 
-  function handleCreateWorkItem(input: QuickCreateInput) {
+  async function handleCreateWorkItem(input: QuickCreateInput): Promise<boolean> {
     const destination = createDialog?.destination;
     const createdWorkItemId = `work-item-${globalThis.crypto?.randomUUID?.() ?? Date.now()}`;
-    const success = execute(
+    const success = await execute(
       {
         type: "CREATE_WORK_ITEM",
         actorId: currentUser.id,
@@ -732,6 +753,7 @@ export function App() {
         setSelectedWorkItemId(createdWorkItemId);
       }
     }
+    return success;
   }
 
   function openChildCreate(parentId: EntityId, typeId: EntityId) {
@@ -820,8 +842,8 @@ export function App() {
     executeMany(commands, "Задача запланирована.");
   }
 
-  function saveWorkItem(updates: WorkItemUpdateInput): boolean {
-    if (!selectedItem) return false;
+  function saveWorkItem(updates: WorkItemUpdateInput): Promise<boolean> {
+    if (!selectedItem) return Promise.resolve(false);
     const input: UpdateWorkItemInput = {
       assigneeId: updates.assigneeId ?? null,
       description: updates.description ?? null,
@@ -847,10 +869,10 @@ export function App() {
     );
   }
 
-  function archiveSelectedItem() {
+  async function archiveSelectedItem() {
     if (!selectedItem) return;
     if (!window.confirm(`Архивировать ${getWorkItemKey(state, selectedItem)}?`)) return;
-    const success = execute(
+    const success = await execute(
       {
         type: "ARCHIVE_WORK_ITEM",
         actorId: currentUser.id,
@@ -864,7 +886,7 @@ export function App() {
     }
   }
 
-  function saveProject(input: ProjectFormInput): boolean {
+  async function saveProject(input: ProjectFormInput): Promise<boolean> {
     if (projectDialog?.mode === "EDIT") {
       const update: UpdateProjectInput = {
         description: input.description ?? null,
@@ -901,7 +923,7 @@ export function App() {
       teamId: team.id,
       color: "#155eef",
     };
-    const saved = execute(
+    const saved = await execute(
       { type: "CREATE_PROJECT", actorId: currentUser.id, input: create },
       "Проект создан.",
     );
@@ -915,11 +937,11 @@ export function App() {
     return saved;
   }
 
-  function archiveProject(projectId: EntityId) {
+  async function archiveProject(projectId: EntityId) {
     const project = state.projects.find((candidate) => candidate.id === projectId);
     if (!project || !window.confirm(`Архивировать проект «${project.name}»?`)) return;
     if (
-      execute(
+      await execute(
         { type: "ARCHIVE_PROJECT", actorId: currentUser.id, projectId },
         "Проект перемещен в архив.",
       )
@@ -928,7 +950,7 @@ export function App() {
     }
   }
 
-  function saveStage(input: StageFormInput): boolean {
+  function saveStage(input: StageFormInput): Promise<boolean> {
     if (stageDialog?.mode === "EDIT") {
       return execute(
         {
@@ -982,8 +1004,8 @@ export function App() {
     );
   }
 
-  function resetDemoState() {
-    reset();
+  async function resetDemoState() {
+    if (!(await reset())) return;
     setSelectedProjectId(SEED_IDS.projects.pmSystem);
     setSelectedWorkItemId(undefined);
     setSelectedTaskDirty(false);
@@ -1021,12 +1043,43 @@ export function App() {
       ? state.stages.find((stage) => stage.id === stageDialog.stageId)
       : undefined;
 
+  if (dataMode === "SHARED" && !isReady) {
+    return (
+      <main className="preprod-connection" aria-live="polite">
+        <div className="preprod-connection__card">
+          <span className="preprod-connection__mark" aria-hidden="true">INF</span>
+          <h1>Подключение к общему PREPROD</h1>
+          <p>
+            {syncStatus === "OFFLINE"
+              ? "Сервер сейчас недоступен. Приложение повторит подключение автоматически; локальные демо-данные не используются."
+              : "Загружаем актуальное состояние рабочей области с сервера."}
+          </p>
+          <div className="preprod-connection__progress" aria-hidden="true" />
+        </div>
+      </main>
+    );
+  }
+
   return (
     <div
       className="app-shell"
+      aria-busy={dataMode === "SHARED" && !isReady}
+      data-sync-status={syncStatus}
       data-task-detail-mode={selectedView ? effectiveTaskViewMode : undefined}
       style={{ "--task-panel-width": `${taskPanelWidth}px` } as CSSProperties}
     >
+      {dataMode === "SHARED" ? (
+        <div className="app-sync-status" data-status={syncStatus} role="status">
+          <span aria-hidden="true" />
+          {syncStatus === "CONNECTING"
+            ? "Подключение к PREPROD"
+            : syncStatus === "SYNCING"
+              ? "Синхронизация"
+              : syncStatus === "OFFLINE"
+                ? "PREPROD недоступен"
+                : "Общий PREPROD"}
+        </div>
+      ) : null}
       <AppSidebar
         currentRole={currentRole}
         currentUser={currentUser}
@@ -1225,6 +1278,7 @@ export function App() {
           </>
         ) : section === "SETTINGS" ? (
           <SettingsView
+            canReplaceData={dataMode === "LOCAL" || canReplaceSharedState}
             canManage={canManageWorkspace}
             currentUserId={currentUser.id}
             dataSummary={{
@@ -1245,6 +1299,7 @@ export function App() {
             onUpdateUser={handleUpdateWorkspaceUser}
             users={workspaceUserRecords}
             workspace={workspace}
+            sharedMode={dataMode === "SHARED"}
           />
         ) : (
           <>
@@ -1339,8 +1394,8 @@ export function App() {
           }
         >
           <WorkItemDetails
-          key={selectedView.item.id}
-          activeTimer={activeTimer}
+            key={selectedView.item.id}
+            activeTimer={activeTimer}
           activeTimerTaskLabel={activeTimerTaskLabel}
           activities={state.activityEvents.filter(
             (activity) =>
@@ -1512,6 +1567,7 @@ export function App() {
 
       {dataDialogOpen ? (
         <DataManagementDialog
+          allowImport={dataMode === "LOCAL" || canReplaceSharedState}
           state={state}
           recovery={recovery}
           onDismiss={() => setDataDialogOpen(false)}

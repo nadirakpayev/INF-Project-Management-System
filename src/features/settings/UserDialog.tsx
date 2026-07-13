@@ -8,6 +8,7 @@ import { Button } from "../../components/ui/Button";
 import { ChoicePicker } from "../../components/ui/ChoicePicker";
 import { Modal } from "../../components/ui/Modal";
 import { TextField } from "../../components/ui/TextField";
+import type { ActionResult } from "../../domain/action-result";
 import type { User, UserStatus, WorkspaceRole } from "../../domain/types";
 import { ROLE_OPTIONS, STATUS_OPTIONS } from "./user-options";
 
@@ -30,7 +31,7 @@ interface UserDialogProps {
   mode: "ADD" | "EDIT";
   onDismiss: () => void;
   onRequestStatusChange?: (status: UserStatus) => void;
-  onSubmit: (values: UserDialogValues) => boolean;
+  onSubmit: (values: UserDialogValues) => ActionResult;
   record?: SettingsUserRecord;
 }
 
@@ -59,6 +60,7 @@ export function UserDialog({
   record,
 }: UserDialogProps) {
   const nameRef = useRef<HTMLInputElement>(null);
+  const submitPendingRef = useRef(false);
   const [displayName, setDisplayName] = useState(record?.user.displayName ?? "");
   const [email, setEmail] = useState(record?.user.email ?? "");
   const [jobTitle, setJobTitle] = useState(record?.user.jobTitle ?? "");
@@ -70,11 +72,13 @@ export function UserDialog({
     displayName?: string;
     email?: string;
   }>({});
+  const [submitting, setSubmitting] = useState(false);
 
   const isEdit = mode === "EDIT";
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitPendingRef.current) return;
     const normalizedName = displayName.trim();
     const normalizedEmail = email.trim().toLocaleLowerCase();
     const capacityMinutesPerDay = parseCapacity(capacity);
@@ -98,16 +102,23 @@ export function UserDialog({
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
-    onSubmit({
-      displayName: normalizedName,
-      email: normalizedEmail,
-      jobTitle: jobTitle.trim() || undefined,
-      role,
-      status,
-      ...(capacityMinutesPerDay === undefined
-        ? {}
-        : { capacityMinutesPerDay }),
-    });
+    submitPendingRef.current = true;
+    setSubmitting(true);
+    try {
+      await onSubmit({
+        displayName: normalizedName,
+        email: normalizedEmail,
+        jobTitle: jobTitle.trim() || undefined,
+        role,
+        status,
+        ...(capacityMinutesPerDay === undefined
+          ? {}
+          : { capacityMinutesPerDay }),
+      });
+    } finally {
+      submitPendingRef.current = false;
+      setSubmitting(false);
+    }
   }
 
   const requestedStatus: UserStatus = status === "ACTIVE" ? "INACTIVE" : "ACTIVE";
@@ -124,14 +135,16 @@ export function UserDialog({
           : "Добавьте человека в рабочую область и назначьте ему роль."
       }
       initialFocusRef={nameRef}
-      onDismiss={onDismiss}
+      onDismiss={() => {
+        if (!submitting) onDismiss();
+      }}
       footer={
         <>
           {isEdit && onRequestStatusChange ? (
             <Button
               className="settings-user-dialog__status-action"
               variant={status === "ACTIVE" ? "danger" : "secondary"}
-              disabled={!canChangeStatus}
+              disabled={!canChangeStatus || submitting}
               onClick={() => onRequestStatusChange(requestedStatus)}
             >
               {status === "ACTIVE" ? (
@@ -142,10 +155,15 @@ export function UserDialog({
               {status === "ACTIVE" ? "Деактивировать" : "Восстановить доступ"}
             </Button>
           ) : null}
-          <Button variant="ghost" onClick={onDismiss}>
+          <Button variant="ghost" disabled={submitting} onClick={onDismiss}>
             Отменить
           </Button>
-          <Button variant="primary" type="submit" form="settings-user-form">
+          <Button
+            variant="primary"
+            type="submit"
+            form="settings-user-form"
+            loading={submitting}
+          >
             {isEdit ? "Сохранить" : "Добавить пользователя"}
           </Button>
         </>

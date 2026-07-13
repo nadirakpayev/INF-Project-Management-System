@@ -38,6 +38,7 @@ import { Button } from "../../components/ui/Button";
 import { ChoicePicker } from "../../components/ui/ChoicePicker";
 import { IconButton } from "../../components/ui/IconButton";
 import { VisualSelect } from "../../components/ui/VisualSelect";
+import type { ActionResult } from "../../domain/action-result";
 import type { LogWorkInput, UpdateWorklogInput } from "../../domain/commands";
 import type {
   ActiveTimer,
@@ -96,22 +97,22 @@ interface WorkItemDetailsProps {
   onAddChild?: () => void;
   panelAvailable: boolean;
   panelWidth: number;
-  onAddComment: (body: string) => boolean | void;
+  onAddComment: (body: string) => ActionResult | void;
   onArchive: () => void;
   onDismiss: () => void;
   onDirtyChange?: (dirty: boolean) => void;
-  onDeleteWorklog: (worklogId: EntityId) => boolean;
-  onDiscardTimer: () => boolean;
-  onLogWork: (input: LogWorkInput) => boolean;
+  onDeleteWorklog: (worklogId: EntityId) => ActionResult;
+  onDiscardTimer: () => ActionResult;
+  onLogWork: (input: LogWorkInput) => ActionResult;
   onModeChange: (mode: TaskViewMode) => void;
   onOpenRelatedItem: (itemId: EntityId) => boolean | void;
   onPanelWidthChange: (width: number) => void;
-  onSave: (updates: WorkItemUpdateInput) => boolean;
-  onStartTimer: () => boolean;
-  onStopTimer: (description?: string) => boolean;
+  onSave: (updates: WorkItemUpdateInput) => ActionResult;
+  onStartTimer: () => ActionResult;
+  onStopTimer: (description?: string) => ActionResult;
   onToggleBucket: () => void;
   onTransition: (transitionId: EntityId) => void;
-  onUpdateWorklog: (worklogId: EntityId, input: UpdateWorklogInput) => boolean;
+  onUpdateWorklog: (worklogId: EntityId, input: UpdateWorklogInput) => ActionResult;
   projectItems: WorkItem[];
   returnFocusRef?: RefObject<HTMLElement | null>;
   stages: ProjectStage[];
@@ -218,6 +219,44 @@ function draftsMatch(left: WorkItemDraft, right: WorkItemDraft): boolean {
   );
 }
 
+type WorkItemDraftField = keyof WorkItemDraft;
+
+const WORK_ITEM_DRAFT_FIELDS: readonly WorkItemDraftField[] = [
+  "assigneeId",
+  "description",
+  "directStageId",
+  "dueDate",
+  "labels",
+  "originalEstimate",
+  "parentId",
+  "priority",
+  "remainingEstimate",
+  "startDate",
+  "title",
+  "typeId",
+];
+
+const WORK_ITEM_DRAFT_FIELD_NAMES: Record<WorkItemDraftField, string> = {
+  assigneeId: "исполнитель",
+  description: "описание",
+  directStageId: "этап",
+  dueDate: "срок",
+  labels: "метки",
+  originalEstimate: "первоначальная оценка",
+  parentId: "родитель",
+  priority: "приоритет",
+  remainingEstimate: "оставшееся время",
+  startDate: "дата начала",
+  title: "название",
+  typeId: "тип задачи",
+};
+
+function conflictMessage(fields: readonly WorkItemDraftField[]): string {
+  return `Коллега одновременно изменил поля: ${fields
+    .map((field) => WORK_ITEM_DRAFT_FIELD_NAMES[field])
+    .join(", ")}. Проверьте значения и измените конфликтующие поля ещё раз перед сохранением.`;
+}
+
 function isFormControl(target: EventTarget | null): target is HTMLElement {
   return (
     target instanceof HTMLElement &&
@@ -287,6 +326,14 @@ export function WorkItemDetails({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [draft, setDraft] = useState<WorkItemDraft>(() => createDraft(view));
   const [savedDraft, setSavedDraft] = useState<WorkItemDraft>(() => createDraft(view));
+  const draftRef = useRef(draft);
+  const savedDraftRef = useRef(savedDraft);
+  const conflictingFieldsRef = useRef<WorkItemDraftField[]>([]);
+  const savePendingRef = useRef(false);
+  const commentPendingRef = useRef(false);
+  const [conflictingFields, setConflictingFields] = useState<WorkItemDraftField[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [commentPending, setCommentPending] = useState(false);
   const [commentBody, setCommentBody] = useState("");
   const [activeTab, setActiveTab] = useState<DetailTab>("COMMENTS");
   const [error, setError] = useState<string>();
@@ -294,31 +341,10 @@ export function WorkItemDetails({
   const [livePanelWidth, setLivePanelWidth] = useState(() =>
     clampTaskPanelWidth(panelWidth),
   );
-  const estimateVersion = `${view.item.originalEstimateMinutes ?? ""}:${view.item.remainingEstimateMinutes ?? ""}`;
-  const [seenEstimateVersion, setSeenEstimateVersion] = useState(estimateVersion);
+  const serverDraftVersion = JSON.stringify(createDraft(view));
 
-  if (seenEstimateVersion !== estimateVersion) {
-    const next = createDraft(view);
-    setSeenEstimateVersion(estimateVersion);
-    setDraft((current) => ({
-      ...current,
-      originalEstimate:
-        current.originalEstimate === savedDraft.originalEstimate
-          ? next.originalEstimate
-          : current.originalEstimate,
-      remainingEstimate:
-        current.remainingEstimate === savedDraft.remainingEstimate
-          ? next.remainingEstimate
-          : current.remainingEstimate,
-    }));
-    setSavedDraft((current) => ({
-      ...current,
-      originalEstimate: next.originalEstimate,
-      remainingEstimate: next.remainingEstimate,
-    }));
-  }
-
-  const isDirty = !draftsMatch(draft, savedDraft);
+  const isDirty =
+    conflictingFields.length > 0 || !draftsMatch(draft, savedDraft);
   const selectedType = types.find((type) => type.id === draft.typeId);
   const parentOptions = useMemo(
     () =>
@@ -391,6 +417,36 @@ export function WorkItemDetails({
   }, [isDirty, onDirtyChange]);
 
   useEffect(() => {
+    const next = JSON.parse(serverDraftVersion) as WorkItemDraft;
+    const previous = savedDraftRef.current;
+    const current = draftRef.current;
+    const merged = { ...current };
+    const nextConflicts: WorkItemDraftField[] = [];
+
+    for (const field of WORK_ITEM_DRAFT_FIELDS) {
+      const userChanged = current[field] !== previous[field];
+      const serverChanged = next[field] !== previous[field];
+      const alreadyConflicted = conflictingFieldsRef.current.includes(field);
+
+      if (!userChanged || current[field] === next[field]) {
+        merged[field] = next[field] as never;
+      } else if (serverChanged || alreadyConflicted) {
+        nextConflicts.push(field);
+      }
+    }
+
+    draftRef.current = merged;
+    savedDraftRef.current = next;
+    conflictingFieldsRef.current = nextConflicts;
+    setDraft(merged);
+    setSavedDraft(next);
+    setConflictingFields(nextConflicts);
+    if (nextConflicts.length > 0) {
+      setError(conflictMessage(nextConflicts));
+    }
+  }, [serverDraftVersion]);
+
+  useEffect(() => {
     if (mode !== "PANEL") return;
 
     function handleDocumentKeyDown(event: KeyboardEvent) {
@@ -412,72 +468,102 @@ export function WorkItemDetails({
   }, [closeGuardOpen, isDirty, mode, onDismiss]);
 
   function updateDraft(patch: Partial<WorkItemDraft>) {
-    setDraft((current) => ({ ...current, ...patch }));
-    setError(undefined);
+    const next = { ...draftRef.current, ...patch };
+    const changedFields = new Set(Object.keys(patch) as WorkItemDraftField[]);
+    const nextConflicts = conflictingFieldsRef.current.filter(
+      (field) => !changedFields.has(field),
+    );
+    draftRef.current = next;
+    conflictingFieldsRef.current = nextConflicts;
+    setDraft(next);
+    setConflictingFields(nextConflicts);
+    setError(
+      nextConflicts.length > 0 ? conflictMessage(nextConflicts) : undefined,
+    );
     setCloseGuardOpen(false);
   }
 
-  function handleSave(): boolean {
-    if (!draft.title.trim()) {
-      setError("Название не может быть пустым.");
+  async function handleSave(): Promise<boolean> {
+    if (savePendingRef.current) {
       return false;
     }
-    if (draft.startDate && draft.dueDate && draft.startDate > draft.dueDate) {
-      setError("Дата начала не может быть позже срока.");
-      return false;
-    }
+    savePendingRef.current = true;
+    setSaving(true);
+    try {
+      if (conflictingFieldsRef.current.length > 0) {
+        setError(conflictMessage(conflictingFieldsRef.current));
+        return false;
+      }
+      if (!draft.title.trim()) {
+        setError("Название не может быть пустым.");
+        return false;
+      }
+      if (draft.startDate && draft.dueDate && draft.startDate > draft.dueDate) {
+        setError("Дата начала не может быть позже срока.");
+        return false;
+      }
 
-    const originalEstimateMinutes = draft.originalEstimate.trim()
-      ? parseDuration(draft.originalEstimate)
-      : undefined;
-    const remainingEstimateMinutes = draft.remainingEstimate.trim()
-      ? parseDuration(draft.remainingEstimate)
-      : undefined;
-    if (draft.originalEstimate.trim() && originalEstimateMinutes === undefined) {
-      setError("Первоначальная оценка: используйте формат 2н 4д 6ч 45м.");
-      setActiveTab("TIME");
-      return false;
-    }
-    if (draft.remainingEstimate.trim() && remainingEstimateMinutes === undefined) {
-      setError("Оставшееся время: используйте формат 2н 4д 6ч 45м.");
-      setActiveTab("TIME");
-      return false;
-    }
+      const originalEstimateMinutes = draft.originalEstimate.trim()
+        ? parseDuration(draft.originalEstimate)
+        : undefined;
+      const remainingEstimateMinutes = draft.remainingEstimate.trim()
+        ? parseDuration(draft.remainingEstimate)
+        : undefined;
+      if (draft.originalEstimate.trim() && originalEstimateMinutes === undefined) {
+        setError("Первоначальная оценка: используйте формат 2н 4д 6ч 45м.");
+        setActiveTab("TIME");
+        return false;
+      }
+      if (draft.remainingEstimate.trim() && remainingEstimateMinutes === undefined) {
+        setError("Оставшееся время: используйте формат 2н 4д 6ч 45м.");
+        setActiveTab("TIME");
+        return false;
+      }
 
-    const success = onSave({
-      assigneeId: draft.assigneeId || undefined,
-      description: draft.description.trim() || undefined,
-      directStageId: draft.parentId ? undefined : draft.directStageId || undefined,
-      dueDate: draft.dueDate || undefined,
-      labels: draft.labels
-        .split(",")
-        .map((label) => label.trim())
-        .filter(Boolean),
-      originalEstimateMinutes,
-      parentId: draft.parentId || undefined,
-      priority: draft.priority,
-      remainingEstimateMinutes,
-      startDate: draft.startDate || undefined,
-      title: draft.title.trim(),
-      typeId: draft.typeId,
-    });
+      const success = await onSave({
+        assigneeId: draft.assigneeId || undefined,
+        description: draft.description.trim() || undefined,
+        directStageId: draft.parentId ? undefined : draft.directStageId || undefined,
+        dueDate: draft.dueDate || undefined,
+        labels: draft.labels
+          .split(",")
+          .map((label) => label.trim())
+          .filter(Boolean),
+        originalEstimateMinutes,
+        parentId: draft.parentId || undefined,
+        priority: draft.priority,
+        remainingEstimateMinutes,
+        startDate: draft.startDate || undefined,
+        title: draft.title.trim(),
+        typeId: draft.typeId,
+      });
 
-    if (success) {
-      setSavedDraft(draft);
-      setError(undefined);
-      setCloseGuardOpen(false);
+      if (success) {
+        savedDraftRef.current = draft;
+        conflictingFieldsRef.current = [];
+        setSavedDraft(draft);
+        setConflictingFields([]);
+        setError(undefined);
+        setCloseGuardOpen(false);
+      }
+      return success;
+    } finally {
+      savePendingRef.current = false;
+      setSaving(false);
     }
-    return success;
   }
 
-  function handleSaveAndClose() {
-    if (handleSave()) {
+  async function handleSaveAndClose() {
+    if (await handleSave()) {
       onDismiss();
     }
   }
 
   function resetDraft() {
-    setDraft(savedDraft);
+    draftRef.current = savedDraftRef.current;
+    conflictingFieldsRef.current = [];
+    setDraft(savedDraftRef.current);
+    setConflictingFields([]);
     setError(undefined);
     setCloseGuardOpen(false);
   }
@@ -490,12 +576,20 @@ export function WorkItemDetails({
     onDismiss();
   }
 
-  function handleAddComment() {
+  async function handleAddComment() {
+    if (commentPendingRef.current) return;
     const body = commentBody.trim();
     if (!body) return;
-    const result = onAddComment(body);
-    if (result !== false) {
-      setCommentBody("");
+    commentPendingRef.current = true;
+    setCommentPending(true);
+    try {
+      const result = await onAddComment(body);
+      if (result !== false) {
+        setCommentBody("");
+      }
+    } finally {
+      commentPendingRef.current = false;
+      setCommentPending(false);
     }
   }
 
@@ -503,7 +597,7 @@ export function WorkItemDetails({
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
       event.preventDefault();
       if (canEdit && isDirty) {
-        handleSave();
+                        void handleSave();
       }
       return;
     }
@@ -1035,15 +1129,15 @@ export function WorkItemDetails({
                       if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
                         event.preventDefault();
                         event.stopPropagation();
-                        handleAddComment();
+                        void handleAddComment();
                       }
                     }}
                   />
                   <IconButton
                     label="Добавить комментарий"
                     variant="accent"
-                    disabled={!commentBody.trim()}
-                    onClick={handleAddComment}
+                    disabled={!commentBody.trim() || commentPending}
+                    onClick={() => void handleAddComment()}
                   >
                     <Send size={16} />
                   </IconButton>
@@ -1128,7 +1222,12 @@ export function WorkItemDetails({
             <span>Черновик останется открытым, пока вы не выберете действие.</span>
           </div>
           <div className="task-close-guard__actions">
-            <Button size="sm" variant="primary" onClick={handleSaveAndClose}>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={saving}
+              onClick={() => void handleSaveAndClose()}
+            >
               Сохранить и закрыть
             </Button>
             <Button size="sm" onClick={onDismiss}>
@@ -1159,7 +1258,13 @@ export function WorkItemDetails({
               <Button size="sm" variant="ghost" disabled={!isDirty} onClick={resetDraft}>
                 Отменить
               </Button>
-              <Button size="sm" variant="primary" disabled={!isDirty} onClick={handleSave}>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!isDirty}
+                loading={saving}
+                onClick={() => void handleSave()}
+              >
                 <Save size={15} aria-hidden="true" />
                 Сохранить
                 <kbd>⌘/Ctrl ↵</kbd>

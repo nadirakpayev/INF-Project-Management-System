@@ -8,6 +8,7 @@ import { ChoicePicker } from "../../components/ui/ChoicePicker";
 import { Modal } from "../../components/ui/Modal";
 import { TextField } from "../../components/ui/TextField";
 import { VisualSelect } from "../../components/ui/VisualSelect";
+import type { ActionResult } from "../../domain/action-result";
 import type {
   EntityId,
   PlanningBucket,
@@ -36,7 +37,7 @@ interface QuickCreateDialogProps {
   defaultParentId?: EntityId;
   defaultProjectId: EntityId;
   defaultTypeId?: EntityId;
-  onCreate: (input: QuickCreateInput) => void;
+  onCreate: (input: QuickCreateInput) => ActionResult;
   onDismiss: () => void;
   projects: Project[];
   stages: ProjectStage[];
@@ -82,6 +83,7 @@ export function QuickCreateDialog({
   const [planningBucket, setPlanningBucket] = useState<PlanningBucket>(defaultBucket);
   const [expanded, setExpanded] = useState(Boolean(defaultParentId));
   const [error, setError] = useState<string>();
+  const [submitting, setSubmitting] = useState(false);
 
   const selectedType = types.find((type) => type.id === typeId);
   const selectedParent = workItems.find((item) => item.id === parentId);
@@ -103,7 +105,10 @@ export function QuickCreateDialog({
     );
   }, [projectId, selectedType, workItems]);
 
-  function handleSubmit() {
+  async function handleSubmit() {
+    if (submitting) {
+      return;
+    }
     if (!title.trim()) {
       setError("Введите название задачи.");
       return;
@@ -123,16 +128,21 @@ export function QuickCreateDialog({
       return;
     }
 
-    onCreate({
-      assigneeId: assigneeId || undefined,
-      directStageId: parentId ? undefined : directStageId || undefined,
-      parentId: parentId || undefined,
-      planningBucket,
-      priority,
-      projectId,
-      title: title.trim(),
-      typeId,
-    });
+    setSubmitting(true);
+    try {
+      await onCreate({
+        assigneeId: assigneeId || undefined,
+        directStageId: parentId ? undefined : directStageId || undefined,
+        parentId: parentId || undefined,
+        planningBucket,
+        priority,
+        projectId,
+        title: title.trim(),
+        typeId,
+      });
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -145,13 +155,17 @@ export function QuickCreateDialog({
           ? `Новый элемент будет создан внутри ${selectedParentProject?.key ?? "проекта"}-${selectedParent.sequence}.`
           : "Название и проект — достаточно, чтобы начать."
       }
-      onDismiss={onDismiss}
+      onDismiss={() => {
+        if (!submitting) {
+          onDismiss();
+        }
+      }}
       footer={
         <>
-          <Button variant="ghost" onClick={onDismiss}>
+          <Button variant="ghost" disabled={submitting} onClick={onDismiss}>
             Отмена
           </Button>
-          <Button variant="primary" onClick={handleSubmit}>
+          <Button variant="primary" loading={submitting} onClick={() => void handleSubmit()}>
             Создать
           </Button>
         </>
@@ -171,7 +185,7 @@ export function QuickCreateDialog({
           }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-              handleSubmit();
+              void handleSubmit();
             }
           }}
         />
