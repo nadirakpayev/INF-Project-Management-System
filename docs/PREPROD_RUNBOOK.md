@@ -52,10 +52,10 @@ exit
 После публикации точного тега релиза:
 
 ```bash
-git clone --branch v0.8.0-preprod.4 --single-branch \
+git clone --branch v0.8.0-preprod.5 --single-branch \
   https://github.com/nadirakpayev/INF-Project-Management-System.git \
   /tmp/inf-project-release
-/tmp/inf-project-release/scripts/preprod/deploy.sh v0.8.0-preprod.4
+/tmp/inf-project-release/scripts/preprod/deploy.sh v0.8.0-preprod.5
 sudo /opt/inf-project/current/scripts/preprod/install-service.sh
 ```
 

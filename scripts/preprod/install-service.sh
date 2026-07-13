@@ -114,7 +114,7 @@ if ! flock -w 600 "${installer_lock_fd}"; then
 fi
 lock_held=true
 
-systemctl is-enabled --quiet inf-project-preprod.service && service_was_enabled=true
+systemctl is-enabled --quiet inf-project-preprod.service 2>/dev/null && service_was_enabled=true
 systemctl is-active --quiet inf-project-preprod.service && service_was_active=true
 if [[ $(docker ps --quiet --filter label=com.docker.compose.project=inf-project-preprod | wc -l) -gt 0 ]]; then
   stack_was_running=true
