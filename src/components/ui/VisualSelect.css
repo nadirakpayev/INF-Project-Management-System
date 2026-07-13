@@ -1,0 +1,188 @@
+.visual-select-field {
+  min-width: 0;
+}
+
+.visual-select-field > .choice-picker {
+  position: relative;
+}
+
+.choice-picker .choice-picker__trigger > .choice-picker__value-copy {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+  overflow: hidden;
+  white-space: normal;
+}
+
+.choice-picker__value-label,
+.choice-picker__value-description {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.choice-picker__value-description {
+  color: var(--text-muted);
+  font-size: var(--font-size-11);
+  font-weight: var(--font-weight-regular);
+}
+
+.choice-picker__popover {
+  position: fixed;
+  top: var(--choice-picker-popover-top, 0);
+  left: var(--choice-picker-popover-left, 0);
+  z-index: 1200;
+  display: flex;
+  width: var(--choice-picker-popover-width, 280px);
+  max-width: calc(100vw - 16px);
+  max-height: var(--choice-picker-popover-max-height, 320px);
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 10px 28px rgb(23 43 77 / 16%);
+  overscroll-behavior: contain;
+  transform-origin: top center;
+}
+
+.choice-picker__popover[data-positioned="false"] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.choice-picker__popover[data-placement="top"] {
+  transform-origin: bottom center;
+}
+
+.choice-picker__popover .choice-picker__menu {
+  position: static;
+  width: 100%;
+  min-height: 0;
+  max-height: none;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.choice-picker__search-wrap {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+}
+
+.choice-picker__search-wrap > svg {
+  position: absolute;
+  left: 10px;
+  pointer-events: none;
+}
+
+.choice-picker__search {
+  width: 100%;
+  min-height: 38px;
+  padding: 0 10px 0 32px;
+  border: 0;
+  outline: 0;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--font-size-12);
+}
+
+.choice-picker__search::placeholder {
+  color: var(--text-subtle);
+}
+
+.choice-picker__option-tail {
+  display: inline-flex;
+  min-width: 18px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.choice-picker__option-meta {
+  color: var(--text-muted);
+  font-size: var(--font-size-11);
+  white-space: nowrap;
+}
+
+.choice-picker__option:disabled {
+  cursor: not-allowed;
+  opacity: 0.52;
+}
+
+.choice-picker__option[data-active="true"]:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.choice-picker__empty {
+  padding: 18px 12px;
+  color: var(--text-muted);
+  font-size: var(--font-size-12);
+  text-align: center;
+}
+
+.choice-picker[data-variant="field"] .choice-picker__trigger,
+.choice-picker[data-variant="identity"] .choice-picker__trigger {
+  min-height: var(--control-height-md);
+  padding-inline: var(--space-3);
+  border-color: var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  font-size: var(--font-size-13);
+  font-weight: var(--font-weight-regular);
+}
+
+.choice-picker[data-variant="field"] .choice-picker__trigger:hover:not(:disabled),
+.choice-picker[data-variant="identity"] .choice-picker__trigger:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.choice-picker[data-variant="compact"] .choice-picker__trigger {
+  min-height: 32px;
+  padding-inline: 8px;
+  border-color: var(--border);
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(23 43 77 / 4%);
+}
+
+.choice-picker[data-variant="status"] .choice-picker__trigger {
+  min-height: 32px;
+  padding-inline: 10px;
+  border-color: #c7d7fe;
+  background: var(--accent-soft);
+  color: var(--accent-pressed);
+  font-weight: var(--font-weight-semibold);
+}
+
+.choice-picker[data-variant="identity"] .choice-picker__trigger {
+  min-height: 50px;
+  grid-template-columns: 26px minmax(0, 1fr) 16px;
+  padding-block: 5px;
+}
+
+.choice-picker__trigger:disabled {
+  cursor: not-allowed;
+  border-color: var(--border);
+  background: var(--board-band, var(--surface-hover));
+  color: var(--text-muted);
+  opacity: 0.72;
+}
+
+.choice-picker__trigger:disabled .choice-picker__chevron {
+  color: var(--text-subtle);
+}
+
+@media (pointer: coarse) {
+  .choice-picker__trigger,
+  .choice-picker__option {
+    min-height: var(--touch-target);
+  }
+}

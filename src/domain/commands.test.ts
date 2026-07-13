@@ -1,0 +1,372 @@
+import { describe, expect, it } from "vitest";
+import { createSeedState, SEED_IDS } from "../data/seed";
+import { applyDomainCommand, type CommandExecutionContext } from "./commands";
+import { DomainError } from "./errors";
+import {
+  getEffectiveStageId,
+  getProjectProgress,
+  getWorkItemKey,
+  getWorkItemOrThrow,
+} from "./selectors";
+import { getAvailableTransitionsForItem } from "./workflow";
+
+const fixedNow = "2026-07-11T12:00:00.000Z";
+
+function context(): CommandExecutionContext {
+  let counter = 0;
+  return {
+    now: () => fixedNow,
+    createId: (prefix) => `${prefix}-test-${++counter}`,
+  };
+}
+
+function seed() {
+  return createSeedState(new Date("2026-07-11T09:00:00.000Z"));
+}
+
+function expectDomainCode(action: () => unknown, code: DomainError["code"]): void {
+  try {
+    action();
+    throw new Error("Expected DomainError");
+  } catch (error) {
+    expect(error).toBeInstanceOf(DomainError);
+    expect((error as DomainError).code).toBe(code);
+  }
+}
+
+describe("project and stage commands", () => {
+  it("создает проект, этап и мягко архивирует проект", () => {
+    const ctx = context();
+    let state = seed();
+    state = applyDomainCommand(
+      state,
+      {
+        type: "CREATE_PROJECT",
+        actorId: SEED_IDS.users.alina,
+        input: {
+          id: "project-new",
+          workspaceId: SEED_IDS.workspace,
+          teamId: SEED_IDS.team,
+          key: " новый ",
+          name: "Новый проект",
+          ownerId: SEED_IDS.users.alina,
+          startDate: "2026-07-01",
+          targetDate: "2026-08-31",
+        },
+      },
+      ctx,
+    );
+    expect(state.projects.find((project) => project.id === "project-new")?.key).toBe(
+      "NOVYY",
+    );
+
+    state = applyDomainCommand(
+      state,
+      {
+        type: "CREATE_STAGE",
+        actorId: SEED_IDS.users.alina,
+        input: {
+          id: "stage-new",
+          projectId: "project-new",
+          title: "Первый этап",
+          startDate: "2026-07-01",
+          endDate: "2026-07-31",
+        },
+      },
+      ctx,
+    );
+    expect(state.stages.find((stage) => stage.id === "stage-new")?.sequence).toBe(1);
+
+    state = applyDomainCommand(
+      state,
+      {
+        type: "ARCHIVE_PROJECT",
+        actorId: SEED_IDS.users.alina,
+        projectId: "project-new",
+      },
+      ctx,
+    );
+    expect(state.projects.find((project) => project.id === "project-new")?.status).toBe(
+      "ARCHIVED",
+    );
+  });
+
+  it("не разрешает Member управлять проектами и этапами", () => {
+    const state = seed();
+    expectDomainCode(
+      () =>
+        applyDomainCommand(state, {
+          type: "ARCHIVE_PROJECT",
+          actorId: SEED_IDS.users.daniyar,
+          projectId: SEED_IDS.projects.pmSystem,
+        }),
+      "FORBIDDEN",
+    );
+  });
+
+  it("не удаляет этап, который используется иерархией", () => {
+    const state = seed();
+    expectDomainCode(
+      () =>
+        applyDomainCommand(state, {
+          type: "DELETE_STAGE",
+          actorId: SEED_IDS.users.alina,
+          stageId: "stage-pm-r0",
+        }),
+      "ENTITY_IN_USE",
+    );
+  });
+
+  it("делает архивный проект и всю его работу read-only", () => {
+    const archived = applyDomainCommand(
+      seed(),
+      {
+        type: "ARCHIVE_PROJECT",
+        actorId: SEED_IDS.users.alina,
+        projectId: SEED_IDS.projects.pmSystem,
+      },
+      context(),
+    );
+
+    expectDomainCode(
+      () =>
+        applyDomainCommand(archived, {
+          type: "UPDATE_WORK_ITEM",
+          actorId: SEED_IDS.users.alina,
+          workItemId: "work-item-pm-2",
+          input: { title: "Изменение после архива" },
+        }),
+      "INVALID_INPUT",
+    );
+    expectDomainCode(
+      () =>
+        applyDomainCommand(archived, {
+          type: "ADD_COMMENT",
+          actorId: SEED_IDS.users.alina,
+          workItemId: "work-item-pm-2",
+          body: "Комментарий после архива",
+        }),
+      "INVALID_INPUT",
+    );
+    expectDomainCode(
+      () =>
+        applyDomainCommand(archived, {
+          type: "CREATE_STAGE",
+          actorId: SEED_IDS.users.alina,
+          input: {
+            projectId: SEED_IDS.projects.pmSystem,
+            title: "Этап после архива",
+            startDate: "2026-07-12",
+            endDate: "2026-07-13",
+          },
+        }),
+      "INVALID_INPUT",
+    );
+  });
+});
+
+describe("work item hierarchy and stage inheritance", () => {
+  it("создает Task под Epic и вычисляет унаследованный этап", () => {
+    const state = applyDomainCommand(
+      seed(),
+      {
+        type: "CREATE_WORK_ITEM",
+        actorId: SEED_IDS.users.daniyar,
+        input: {
+          id: "work-item-pm-new",
+          projectId: SEED_IDS.projects.pmSystem,
+          title: "Новая дочерняя задача",
+          parentId: "work-item-pm-1",
+          planningBucket: "ACTIVE",
+        },
+      },
+      context(),
+    );
+    const item = getWorkItemOrThrow(state, "work-item-pm-new");
+    expect(item.directStageId).toBeUndefined();
+    expect(getEffectiveStageId(state, item)).toBe("stage-pm-r0");
+    expect(getWorkItemKey(state, item)).toBe("PM-7");
+  });
+
+  it("блокирует standalone Subtask и Task под Task", () => {
+    const state = seed();
+    expectDomainCode(
+      () =>
+        applyDomainCommand(state, {
+          type: "CREATE_WORK_ITEM",
+          actorId: SEED_IDS.users.daniyar,
+          input: {
+            projectId: SEED_IDS.projects.pmSystem,
+            title: "Standalone подзадача",
+            typeId: SEED_IDS.types.subtask,
+          },
+        }),
+      "INVALID_PARENT",
+    );
+    expectDomainCode(
+      () =>
+        applyDomainCommand(state, {
+          type: "CREATE_WORK_ITEM",
+          actorId: SEED_IDS.users.daniyar,
+          input: {
+            projectId: SEED_IDS.projects.pmSystem,
+            title: "Task под Task",
+            typeId: SEED_IDS.types.task,
+            parentId: "work-item-pm-2",
+          },
+        }),
+      "INVALID_PARENT",
+    );
+  });
+
+  it("блокирует cross-project parent и прямой этап у child", () => {
+    const state = seed();
+    expectDomainCode(
+      () =>
+        applyDomainCommand(state, {
+          type: "UPDATE_WORK_ITEM",
+          actorId: SEED_IDS.users.daniyar,
+          workItemId: "work-item-pm-6",
+          input: { parentId: "work-item-portal-1" },
+        }),
+      "INVALID_PARENT",
+    );
+    expectDomainCode(
+      () =>
+        applyDomainCommand(state, {
+          type: "UPDATE_WORK_ITEM",
+          actorId: SEED_IDS.users.daniyar,
+          workItemId: "work-item-pm-2",
+          input: { directStageId: "stage-pm-context" },
+        }),
+      "STAGE_READ_ONLY",
+    );
+  });
+
+  it("не переиспользует sequence после архивации", () => {
+    const ctx = context();
+    let state = applyDomainCommand(
+      seed(),
+      {
+        type: "ARCHIVE_WORK_ITEM",
+        actorId: SEED_IDS.users.alina,
+        workItemId: "work-item-pm-6",
+      },
+      ctx,
+    );
+    state = applyDomainCommand(
+      state,
+      {
+        type: "CREATE_WORK_ITEM",
+        actorId: SEED_IDS.users.alina,
+        input: {
+          id: "work-item-pm-after-archive",
+          projectId: SEED_IDS.projects.pmSystem,
+          title: "После архивации",
+        },
+      },
+      ctx,
+    );
+    expect(getWorkItemKey(state, "work-item-pm-after-archive")).toBe("PM-7");
+  });
+});
+
+describe("workflow, planning bucket and activity", () => {
+  it("показывает только доступные переходы", () => {
+    const state = seed();
+    const transitionIds = getAvailableTransitionsForItem(
+      state,
+      "work-item-pm-3",
+      SEED_IDS.users.daniyar,
+    ).map((transition) => transition.id);
+    expect(transitionIds).toEqual(
+      expect.arrayContaining([
+        SEED_IDS.transitions.returnToQueue,
+        SEED_IDS.transitions.sendToReview,
+        SEED_IDS.transitions.complete,
+      ]),
+    );
+    expect(transitionIds).not.toContain(SEED_IDS.transitions.start);
+  });
+
+  it("завершает и переоткрывает работу с completedAt и прогрессом", () => {
+    const ctx = context();
+    const before = seed();
+    const progressBefore = getProjectProgress(before, SEED_IDS.projects.pmSystem);
+    const completed = applyDomainCommand(
+      before,
+      {
+        type: "TRANSITION_WORK_ITEM",
+        actorId: SEED_IDS.users.daniyar,
+        workItemId: "work-item-pm-3",
+        transitionId: SEED_IDS.transitions.complete,
+      },
+      ctx,
+    );
+    expect(getWorkItemOrThrow(completed, "work-item-pm-3").completedAt).toBe(fixedNow);
+    expect(getProjectProgress(completed, SEED_IDS.projects.pmSystem)).toBeGreaterThan(
+      progressBefore,
+    );
+
+    const reopened = applyDomainCommand(
+      completed,
+      {
+        type: "TRANSITION_WORK_ITEM",
+        actorId: SEED_IDS.users.daniyar,
+        workItemId: "work-item-pm-3",
+        transitionId: SEED_IDS.transitions.reopen,
+      },
+      ctx,
+    );
+    expect(getWorkItemOrThrow(reopened, "work-item-pm-3").completedAt).toBeUndefined();
+  });
+
+  it("меняет planningBucket, не меняя workflow status", () => {
+    const before = seed();
+    const current = getWorkItemOrThrow(before, "work-item-pm-6");
+    const after = applyDomainCommand(
+      before,
+      {
+        type: "SET_PLANNING_BUCKET",
+        actorId: SEED_IDS.users.alina,
+        workItemId: current.id,
+        planningBucket: "ACTIVE",
+      },
+      context(),
+    );
+    const updated = getWorkItemOrThrow(after, current.id);
+    expect(updated.planningBucket).toBe("ACTIVE");
+    expect(updated.statusId).toBe(current.statusId);
+    expect(after.activityEvents.at(-1)?.eventType).toBe(
+      "WORK_ITEM_PLANNING_BUCKET_CHANGED",
+    );
+  });
+
+  it("добавляет комментарий и activity, но запрещает это Viewer", () => {
+    const state = seed();
+    const withComment = applyDomainCommand(
+      state,
+      {
+        type: "ADD_COMMENT",
+        actorId: SEED_IDS.users.maria,
+        workItemId: "work-item-pm-2",
+        body: "  Проверка завершена.  ",
+        commentId: "comment-test",
+      },
+      context(),
+    );
+    expect(withComment.comments.at(-1)?.body).toBe("Проверка завершена.");
+    expect(withComment.activityEvents.at(-1)?.metadata?.commentId).toBe("comment-test");
+
+    expectDomainCode(
+      () =>
+        applyDomainCommand(state, {
+          type: "ADD_COMMENT",
+          actorId: SEED_IDS.users.olga,
+          workItemId: "work-item-pm-2",
+          body: "Комментарий наблюдателя",
+        }),
+      "FORBIDDEN",
+    );
+  });
+});

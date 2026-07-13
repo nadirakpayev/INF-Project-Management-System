@@ -1,0 +1,278 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { createRef, useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { TaskViewMode } from "../../app/preferences";
+import { createSeedState } from "../../data/seed";
+import type { LogWorkInput } from "../../domain/commands";
+import { getAvailableTransitionsForItem } from "../../domain/workflow";
+import { buildWorkItemView } from "./view-model";
+import {
+  WorkItemDetails,
+  type WorkItemUpdateInput,
+} from "./WorkItemDetails";
+
+const state = createSeedState(new Date("2026-07-13T09:00:00.000Z"));
+const item = state.workItems.find((candidate) => !candidate.archivedAt)!;
+const view = buildWorkItemView(state, item);
+
+afterEach(cleanup);
+
+interface HarnessProps {
+  canEdit?: boolean;
+  initialMode?: TaskViewMode;
+  onAddComment?: (body: string) => boolean;
+  onDismiss?: () => void;
+  onModeChange?: (mode: TaskViewMode) => void;
+  onLogWork?: (input: LogWorkInput) => boolean;
+  onSave?: (updates: WorkItemUpdateInput) => boolean;
+  onStartTimer?: () => boolean;
+}
+
+function Harness({
+  canEdit = true,
+  initialMode = "PANEL",
+  onAddComment = vi.fn(() => true),
+  onDismiss = vi.fn(),
+  onModeChange = vi.fn(),
+  onLogWork = vi.fn(() => true),
+  onSave = vi.fn(() => true),
+  onStartTimer = vi.fn(() => true),
+}: HarnessProps) {
+  const [mode, setMode] = useState<TaskViewMode>(initialMode);
+
+  return (
+    <WorkItemDetails
+      activities={state.activityEvents.filter(
+        (activity) => activity.entityId === item.id,
+      )}
+      availableTransitions={getAvailableTransitionsForItem(state, item)}
+      canComment
+      canEdit={canEdit}
+      canManageWorklogs={canEdit}
+      canTrackTime={canEdit}
+      comments={state.comments.filter((comment) => comment.workItemId === item.id)}
+      currentUserId={state.currentUserId}
+      hierarchyAncestors={[]}
+      hierarchyChildren={[]}
+      mode={mode}
+      panelAvailable
+      panelWidth={520}
+      projectItems={state.workItems.filter(
+        (candidate) => candidate.projectId === item.projectId,
+      )}
+      returnFocusRef={createRef<HTMLElement>()}
+      stages={state.stages}
+      types={state.workItemTypes}
+      users={state.users}
+      view={view}
+      onAddComment={onAddComment}
+      onArchive={vi.fn()}
+      onDismiss={onDismiss}
+      onDeleteWorklog={vi.fn(() => true)}
+      onDiscardTimer={vi.fn(() => true)}
+      onLogWork={onLogWork}
+      onModeChange={(nextMode) => {
+        onModeChange(nextMode);
+        setMode(nextMode);
+      }}
+      onOpenRelatedItem={vi.fn()}
+      onPanelWidthChange={vi.fn()}
+      onSave={onSave}
+      onStartTimer={onStartTimer}
+      onStopTimer={vi.fn(() => true)}
+      onToggleBucket={vi.fn()}
+      onTransition={vi.fn()}
+      onUpdateWorklog={vi.fn(() => true)}
+      worklogs={state.worklogs}
+    />
+  );
+}
+
+describe("work item details release 0.4", () => {
+  it("сохраняет черновик полей и комментария при panel → dialog → panel", async () => {
+    const user = userEvent.setup();
+    const onDismiss = vi.fn();
+    const onModeChange = vi.fn();
+    const onSave = vi.fn(() => true);
+    render(
+      <Harness
+        onDismiss={onDismiss}
+        onModeChange={onModeChange}
+        onSave={onSave}
+      />,
+    );
+
+    const title = screen.getByRole("textbox", { name: "Название" });
+    const description = screen.getByRole("textbox", { name: "Описание" });
+    const comment = screen.getByRole("textbox", { name: "Новый комментарий" });
+    await user.clear(title);
+    await user.type(title, "Новый заголовок черновика");
+    await user.clear(description);
+    await user.type(description, "Контекст, который нельзя потерять");
+    await user.type(comment, "Черновик комментария");
+
+    await user.click(screen.getByRole("button", { name: "Диалог" }));
+    expect(screen.getByRole("dialog")).toHaveAttribute("aria-modal", "true");
+    expect(screen.getByRole("textbox", { name: "Название" })).toHaveValue(
+      "Новый заголовок черновика",
+    );
+    expect(screen.getByRole("textbox", { name: "Описание" })).toHaveValue(
+      "Контекст, который нельзя потерять",
+    );
+    expect(screen.getByRole("textbox", { name: "Новый комментарий" })).toHaveValue(
+      "Черновик комментария",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Сбоку" }));
+    expect(document.querySelector(".task-detail-panel")).toBeInTheDocument();
+    expect(document.querySelector(".task-detail-panel")).not.toHaveAttribute(
+      "aria-modal",
+    );
+    expect(screen.getByRole("textbox", { name: "Название" })).toHaveValue(
+      "Новый заголовок черновика",
+    );
+    expect(onModeChange).toHaveBeenNthCalledWith(1, "DIALOG");
+    expect(onModeChange).toHaveBeenNthCalledWith(2, "PANEL");
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onDismiss).not.toHaveBeenCalled();
+  });
+
+  it("не теряет невалидный черновик и ошибку при смене оболочки", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Название" }), {
+      target: { value: "" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Сохранить/ }));
+    expect(screen.getByText("Название не может быть пустым.")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Диалог" }));
+    expect(screen.getByText("Название не может быть пустым.")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Название" })).toHaveValue("");
+  });
+
+  it("показывает трехвариантную защиту от потери dirty-черновика", async () => {
+    const user = userEvent.setup();
+    const onDismiss = vi.fn();
+    render(<Harness onDismiss={onDismiss} />);
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Название" }), {
+      target: { value: `${item.title} + правка` },
+    });
+    await user.click(screen.getByRole("button", { name: "Закрыть задачу" }));
+
+    expect(screen.getByText("Сохранить изменения?")).toBeInTheDocument();
+    expect(onDismiss).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Остаться" }));
+    expect(screen.queryByText("Сохранить изменения?")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Закрыть задачу" }));
+    await user.click(screen.getByRole("button", { name: "Не сохранять" }));
+    expect(onDismiss).toHaveBeenCalledOnce();
+  });
+
+  it("сохраняет поля по Ctrl+Enter, а комментарий — своим сочетанием", async () => {
+    const onSave = vi.fn(() => true);
+    const onAddComment = vi.fn(() => true);
+    render(<Harness onAddComment={onAddComment} onSave={onSave} />);
+
+    const title = screen.getByRole("textbox", { name: "Название" });
+    fireEvent.change(title, { target: { value: `${item.title} уточнение` } });
+    fireEvent.keyDown(title, { key: "Enter", ctrlKey: true });
+    expect(onSave).toHaveBeenCalledOnce();
+
+    const comment = screen.getByRole("textbox", { name: "Новый комментарий" });
+    fireEvent.change(comment, { target: { value: "Комментарий с клавиатуры" } });
+    fireEvent.keyDown(comment, { key: "Enter", ctrlKey: true });
+    expect(onAddComment).toHaveBeenCalledWith("Комментарий с клавиатуры");
+    expect(comment).toHaveValue("");
+  });
+
+  it("не показывает editable-affordance пользователю только для чтения", () => {
+    const { container } = render(<Harness canEdit={false} />);
+
+    expect(container.querySelectorAll('[data-editable="true"]')).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: /^Сохранить$/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/Поля доступны только для чтения/)).toBeInTheDocument();
+  });
+
+  it("выбирает тип задачи с иконкой и сохраняет его в общем черновике", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn(() => true);
+    render(<Harness onSave={onSave} />);
+
+    await user.click(
+      screen.getByRole("button", { name: /Тип задачи: Эпик\. Изменить/ }),
+    );
+    const typeMenu = screen.getByRole("listbox", { name: "Выберите тип задачи" });
+    expect(typeMenu).toBeInTheDocument();
+    await user.click(screen.getByRole("option", { name: /Ошибка/ }));
+
+    expect(
+      screen.getByRole("button", { name: /Тип задачи: Ошибка\. Изменить/ }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^Сохранить/ }));
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ typeId: state.workItemTypes.find((type) => type.key === "BUG")?.id }),
+    );
+  });
+
+  it("управляет visual picker типа задачи с клавиатуры", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+
+    const trigger = screen.getByRole("button", {
+      name: /Тип задачи: Эпик\. Изменить/,
+    });
+    trigger.focus();
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("listbox", { name: "Выберите тип задачи" })).toBeVisible();
+    await user.keyboard("{ArrowDown}{Enter}");
+
+    expect(
+      screen.getByRole("button", { name: /Тип задачи: Задача\. Изменить/ }),
+    ).toHaveFocus();
+  });
+
+  it("не меняет зависимые поля при повторном выборе текущего типа", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+
+    await user.click(
+      screen.getByRole("button", { name: /Тип задачи: Эпик\. Изменить/ }),
+    );
+    await user.click(screen.getByRole("option", { name: /Эпик/ }));
+
+    expect(screen.getByRole("button", { name: /^Сохранить/ })).toBeDisabled();
+    expect(screen.queryByText("Черновик")).not.toBeInTheDocument();
+  });
+
+  it("добавляет Jira-подобную запись из вкладки журнала работ", async () => {
+    const user = userEvent.setup();
+    const onLogWork = vi.fn(() => true);
+    render(<Harness onLogWork={onLogWork} />);
+
+    await user.click(screen.getByRole("tab", { name: /Журнал работ/ }));
+    await user.click(screen.getByRole("button", { name: "Добавить запись" }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Затраченное время" }),
+      "2ч 15м",
+    );
+    await user.type(
+      screen.getByRole("textbox", { name: "Описание работы" }),
+      "Проверка сценария",
+    );
+    await user.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    expect(onLogWork).toHaveBeenCalledWith(
+      expect.objectContaining({
+        description: "Проверка сценария",
+        durationMinutes: 135,
+        remainingEstimateMode: "AUTO",
+      }),
+    );
+  });
+});

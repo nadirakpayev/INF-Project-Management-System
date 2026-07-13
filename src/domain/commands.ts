@@ -1,0 +1,2016 @@
+import { DomainError } from "./errors";
+import {
+  assertDomainStateIntegrity,
+  assertNonEmpty,
+  assertNonNegativeInteger,
+  assertPositiveInteger,
+  assertProjectValid,
+  assertStageValid,
+  assertUserValid,
+  assertWorkItemPlacementValid,
+  normalizeUserEmail,
+  normalizeProjectKey,
+} from "./invariants";
+import { assertPermission } from "./permissions";
+import {
+  getEffectiveStageId,
+  getActiveTimerForUser,
+  getProjectOrThrow,
+  getStageOrThrow,
+  getWorkItemChildren,
+  getWorkItemOrThrow,
+  getWorkItemTimeSpentMinutes,
+  getWorklogOrThrow,
+  getWorkflowStatusOrThrow,
+} from "./selectors";
+import {
+  assertTransitionAvailable,
+  getInitialStatusForType,
+  getWorkflowForType,
+} from "./workflow";
+import {
+  USER_STATUSES,
+  WORKSPACE_ROLES,
+  type ActivityEntityType,
+  type ActivityEvent,
+  type ActivityEventType,
+  type Comment,
+  type DomainState,
+  type EntityId,
+  type PlanningBucket,
+  type Project,
+  type ProjectHealth,
+  type ProjectStage,
+  type ProjectStatus,
+  type TeamMember,
+  type User,
+  type UserStatus,
+  type WorkItem,
+  type WorkItemPriority,
+  type Worklog,
+  type WorkspaceMember,
+  type WorkspaceRole,
+} from "./types";
+
+export interface CommandExecutionContext {
+  now?: () => string;
+  createId?: (prefix: string) => string;
+}
+
+export interface CreateProjectInput {
+  id?: EntityId;
+  workspaceId: EntityId;
+  teamId: EntityId;
+  key: string;
+  name: string;
+  ownerId: EntityId;
+  status?: Exclude<ProjectStatus, "ARCHIVED">;
+  health?: ProjectHealth;
+  typeSchemeId?: EntityId;
+  workflowSchemeId?: EntityId;
+  summary?: string;
+  description?: string;
+  startDate?: string;
+  targetDate?: string;
+  color?: string;
+}
+
+export interface UpdateProjectInput {
+  key?: string;
+  name?: string;
+  ownerId?: EntityId;
+  status?: Exclude<ProjectStatus, "ARCHIVED">;
+  health?: ProjectHealth;
+  summary?: string | null;
+  description?: string | null;
+  startDate?: string | null;
+  targetDate?: string | null;
+  color?: string | null;
+}
+
+export interface CreateStageInput {
+  id?: EntityId;
+  projectId: EntityId;
+  title: string;
+  startDate: string;
+  endDate: string;
+  description?: string;
+  sequence?: number;
+}
+
+export interface UpdateStageInput {
+  title?: string;
+  startDate?: string;
+  endDate?: string;
+  description?: string | null;
+}
+
+export interface CreateWorkItemInput {
+  id?: EntityId;
+  projectId: EntityId;
+  title: string;
+  typeId?: EntityId;
+  statusId?: EntityId;
+  reporterId?: EntityId;
+  priority?: WorkItemPriority;
+  planningBucket?: PlanningBucket;
+  description?: string;
+  assigneeId?: EntityId;
+  startDate?: string;
+  dueDate?: string;
+  originalEstimateMinutes?: number;
+  remainingEstimateMinutes?: number;
+  labels?: string[];
+  parentId?: EntityId;
+  directStageId?: EntityId;
+}
+
+export interface UpdateWorkItemInput {
+  title?: string;
+  typeId?: EntityId;
+  description?: string | null;
+  assigneeId?: EntityId | null;
+  priority?: WorkItemPriority;
+  startDate?: string | null;
+  dueDate?: string | null;
+  originalEstimateMinutes?: number | null;
+  remainingEstimateMinutes?: number | null;
+  labels?: string[];
+  parentId?: EntityId | null;
+  directStageId?: EntityId | null;
+}
+
+export type RemainingEstimateMode = "AUTO" | "KEEP" | "SET";
+
+export interface LogWorkInput {
+  id?: EntityId;
+  workDate: string;
+  durationMinutes: number;
+  description?: string;
+  remainingEstimateMode: RemainingEstimateMode;
+  remainingEstimateMinutes?: number;
+}
+
+export interface UpdateWorklogInput {
+  workDate?: string;
+  durationMinutes?: number;
+  description?: string | null;
+  remainingEstimateMode?: RemainingEstimateMode;
+  remainingEstimateMinutes?: number;
+}
+
+export interface AddWorkspaceUserInput {
+  id?: EntityId;
+  workspaceMemberId?: EntityId;
+  teamMemberId?: EntityId;
+  workspaceId: EntityId;
+  teamId?: EntityId;
+  displayName: string;
+  email: string;
+  role: WorkspaceRole;
+  jobTitle?: string;
+  avatarColor?: string;
+  capacityMinutesPerDay?: number;
+}
+
+export interface UpdateUserInput {
+  displayName?: string;
+  email?: string;
+  jobTitle?: string | null;
+  avatarColor?: string | null;
+  capacityMinutesPerDay?: number | null;
+}
+
+export type DomainCommand =
+  | { type: "SET_CURRENT_USER"; userId: EntityId }
+  | { type: "ADD_WORKSPACE_USER"; actorId: EntityId; input: AddWorkspaceUserInput }
+  | {
+      type: "UPDATE_USER";
+      actorId: EntityId;
+      workspaceId: EntityId;
+      userId: EntityId;
+      input: UpdateUserInput;
+    }
+  | {
+      type: "SET_USER_ROLE";
+      actorId: EntityId;
+      workspaceId: EntityId;
+      userId: EntityId;
+      role: WorkspaceRole;
+    }
+  | {
+      type: "SET_USER_STATUS";
+      actorId: EntityId;
+      workspaceId: EntityId;
+      userId: EntityId;
+      status: UserStatus;
+    }
+  | { type: "CREATE_PROJECT"; actorId: EntityId; input: CreateProjectInput }
+  | {
+      type: "UPDATE_PROJECT";
+      actorId: EntityId;
+      projectId: EntityId;
+      input: UpdateProjectInput;
+    }
+  | { type: "ARCHIVE_PROJECT"; actorId: EntityId; projectId: EntityId }
+  | { type: "CREATE_STAGE"; actorId: EntityId; input: CreateStageInput }
+  | {
+      type: "UPDATE_STAGE";
+      actorId: EntityId;
+      stageId: EntityId;
+      input: UpdateStageInput;
+    }
+  | {
+      type: "REORDER_STAGES";
+      actorId: EntityId;
+      projectId: EntityId;
+      orderedStageIds: EntityId[];
+    }
+  | { type: "DELETE_STAGE"; actorId: EntityId; stageId: EntityId }
+  | { type: "CREATE_WORK_ITEM"; actorId: EntityId; input: CreateWorkItemInput }
+  | {
+      type: "UPDATE_WORK_ITEM";
+      actorId: EntityId;
+      workItemId: EntityId;
+      input: UpdateWorkItemInput;
+    }
+  | { type: "ARCHIVE_WORK_ITEM"; actorId: EntityId; workItemId: EntityId }
+  | {
+      type: "TRANSITION_WORK_ITEM";
+      actorId: EntityId;
+      workItemId: EntityId;
+      transitionId: EntityId;
+    }
+  | {
+      type: "SET_PLANNING_BUCKET";
+      actorId: EntityId;
+      workItemId: EntityId;
+      planningBucket: PlanningBucket;
+    }
+  | {
+      type: "ADD_COMMENT";
+      actorId: EntityId;
+      workItemId: EntityId;
+      body: string;
+      commentId?: EntityId;
+    }
+  | {
+      type: "LOG_WORK";
+      actorId: EntityId;
+      workItemId: EntityId;
+      input: LogWorkInput;
+    }
+  | {
+      type: "UPDATE_WORKLOG";
+      actorId: EntityId;
+      worklogId: EntityId;
+      input: UpdateWorklogInput;
+    }
+  | {
+      type: "DELETE_WORKLOG";
+      actorId: EntityId;
+      worklogId: EntityId;
+    }
+  | { type: "START_TIMER"; actorId: EntityId; workItemId: EntityId }
+  | { type: "STOP_TIMER"; actorId: EntityId; description?: string }
+  | { type: "DISCARD_TIMER"; actorId: EntityId }
+  | {
+      type: "SCHEDULE_WORK_ITEM";
+      actorId: EntityId;
+      workItemId: EntityId;
+      assigneeId: EntityId;
+      startDate: string;
+      dueDate: string;
+    };
+
+interface ResolvedContext {
+  now: () => string;
+  createId: (prefix: string) => string;
+}
+
+function resolveContext(context?: CommandExecutionContext): ResolvedContext {
+  return {
+    now: context?.now ?? (() => new Date().toISOString()),
+    createId:
+      context?.createId ??
+      ((prefix) => {
+        const uuid = globalThis.crypto?.randomUUID?.();
+        return uuid
+          ? `${prefix}-${uuid}`
+          : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      }),
+  };
+}
+
+function compactOptionalText(value: string | null | undefined): string | undefined {
+  if (value === null || value === undefined) {
+    return undefined;
+  }
+  const normalized = value.trim();
+  return normalized || undefined;
+}
+
+function normalizeLabels(labels: string[]): string[] {
+  return [...new Set(labels.map((label) => label.trim()).filter(Boolean))].sort(
+    (left, right) => left.localeCompare(right, "ru"),
+  );
+}
+
+function assertProjectMutable(project: Project): void {
+  if (project.archivedAt || project.status === "ARCHIVED") {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Архивный проект доступен только для просмотра.",
+      { projectId: project.id },
+    );
+  }
+}
+
+function addActivity(
+  state: DomainState,
+  context: ResolvedContext,
+  event: {
+    entityType: ActivityEntityType;
+    entityId: EntityId;
+    actorId: EntityId;
+    eventType: ActivityEventType;
+    before?: Record<string, unknown>;
+    after?: Record<string, unknown>;
+    metadata?: Record<string, unknown>;
+  },
+): DomainState {
+  const occurredAt = context.now();
+  const activity: ActivityEvent = {
+    id: context.createId("activity"),
+    createdAt: occurredAt,
+    updatedAt: occurredAt,
+    occurredAt,
+    ...event,
+  };
+  return {
+    ...state,
+    activityEvents: [...state.activityEvents, activity],
+  };
+}
+
+function setCurrentUser(state: DomainState, userId: EntityId): DomainState {
+  const user = state.users.find(
+    (candidate) => candidate.id === userId && candidate.status === "ACTIVE",
+  );
+  if (!user || !state.workspaceMembers.some((member) => member.userId === userId)) {
+    throw new DomainError(
+      "NOT_FOUND",
+      "Demo-пользователь не найден или неактивен.",
+      { userId },
+    );
+  }
+  return { ...state, currentUserId: userId };
+}
+
+function getUserOrThrow(state: DomainState, userId: EntityId): User {
+  const user = state.users.find((candidate) => candidate.id === userId);
+  if (!user) {
+    throw new DomainError("NOT_FOUND", "Пользователь не найден.", { userId });
+  }
+  return user;
+}
+
+function getWorkspaceMemberOrThrow(
+  state: DomainState,
+  workspaceId: EntityId,
+  userId: EntityId,
+): WorkspaceMember {
+  const member = state.workspaceMembers.find(
+    (candidate) =>
+      candidate.workspaceId === workspaceId && candidate.userId === userId,
+  );
+  if (!member) {
+    throw new DomainError(
+      "NOT_FOUND",
+      "Пользователь не состоит в рабочей области.",
+      { workspaceId, userId },
+    );
+  }
+  return member;
+}
+
+function assertWorkspaceExists(state: DomainState, workspaceId: EntityId): void {
+  if (!state.workspaces.some((workspace) => workspace.id === workspaceId)) {
+    throw new DomainError("NOT_FOUND", "Рабочая область не найдена.", {
+      workspaceId,
+    });
+  }
+}
+
+function assertAdminCanBeRemoved(
+  state: DomainState,
+  workspaceId: EntityId,
+  userId: EntityId,
+): void {
+  const activeAdminIds = new Set(
+    state.workspaceMembers
+      .filter(
+        (member) =>
+          member.workspaceId === workspaceId && member.role === "ADMIN",
+      )
+      .map((member) => member.userId)
+      .filter((adminId) =>
+        state.users.some(
+          (user) => user.id === adminId && user.status === "ACTIVE",
+        ),
+      ),
+  );
+  if (activeAdminIds.has(userId) && activeAdminIds.size <= 1) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "В рабочей области должен оставаться хотя бы один активный администратор.",
+      { workspaceId, userId },
+    );
+  }
+}
+
+function addWorkspaceUser(
+  state: DomainState,
+  actorId: EntityId,
+  input: AddWorkspaceUserInput,
+  context: ResolvedContext,
+): DomainState {
+  assertPermission(state, actorId, "MANAGE_WORKSPACE", input.workspaceId);
+  assertWorkspaceExists(state, input.workspaceId);
+  if (!WORKSPACE_ROLES.includes(input.role)) {
+    throw new DomainError("INVALID_INPUT", "Роль пользователя не поддерживается.", {
+      role: input.role,
+    });
+  }
+
+  const team = input.teamId
+    ? state.teams.find((candidate) => candidate.id === input.teamId)
+    : undefined;
+  if (input.teamId && (!team || team.workspaceId !== input.workspaceId)) {
+    throw new DomainError(
+      "NOT_FOUND",
+      "Команда не найдена в выбранной рабочей области.",
+      { workspaceId: input.workspaceId, teamId: input.teamId },
+    );
+  }
+  if (input.teamMemberId && !input.teamId) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Идентификатор участия в команде нельзя задать без команды.",
+    );
+  }
+
+  const timestamp = context.now();
+  const user: User = {
+    id: input.id ?? context.createId("user"),
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    displayName: assertNonEmpty(input.displayName, "Имя пользователя"),
+    email: normalizeUserEmail(input.email),
+    status: "ACTIVE",
+    jobTitle: compactOptionalText(input.jobTitle),
+    avatarColor: compactOptionalText(input.avatarColor),
+    capacityMinutesPerDay: input.capacityMinutesPerDay,
+  };
+  if (state.users.some((candidate) => candidate.id === user.id)) {
+    throw new DomainError(
+      "DUPLICATE_KEY",
+      "Пользователь с таким идентификатором уже существует.",
+      { userId: user.id },
+    );
+  }
+  assertUserValid(state, user);
+
+  const workspaceMember: WorkspaceMember = {
+    id: input.workspaceMemberId ?? context.createId("workspace-member"),
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    workspaceId: input.workspaceId,
+    userId: user.id,
+    role: input.role,
+  };
+  if (
+    state.workspaceMembers.some(
+      (candidate) => candidate.id === workspaceMember.id,
+    )
+  ) {
+    throw new DomainError(
+      "DUPLICATE_KEY",
+      "Участник рабочей области с таким идентификатором уже существует.",
+      { membershipId: workspaceMember.id },
+    );
+  }
+
+  let teamMember: TeamMember | undefined;
+  if (team) {
+    teamMember = {
+      id: input.teamMemberId ?? context.createId("team-member"),
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      teamId: team.id,
+      userId: user.id,
+      isLead: false,
+    };
+    if (
+      state.teamMembers.some((candidate) => candidate.id === teamMember?.id)
+    ) {
+      throw new DomainError(
+        "DUPLICATE_KEY",
+        "Участник команды с таким идентификатором уже существует.",
+        { teamMembershipId: teamMember.id },
+      );
+    }
+  }
+
+  const candidateState: DomainState = {
+    ...state,
+    users: [...state.users, user],
+    workspaceMembers: [...state.workspaceMembers, workspaceMember],
+    teamMembers: teamMember
+      ? [...state.teamMembers, teamMember]
+      : state.teamMembers,
+  };
+
+  return addActivity(candidateState, context, {
+    entityType: "USER",
+    entityId: user.id,
+    actorId,
+    eventType: "USER_ADDED",
+    after: {
+      displayName: user.displayName,
+      email: user.email,
+      status: user.status,
+      role: workspaceMember.role,
+      jobTitle: user.jobTitle,
+      capacityMinutesPerDay: user.capacityMinutesPerDay,
+    },
+    metadata: { workspaceId: input.workspaceId, teamId: input.teamId },
+  });
+}
+
+function updateUser(
+  state: DomainState,
+  actorId: EntityId,
+  workspaceId: EntityId,
+  userId: EntityId,
+  input: UpdateUserInput,
+  context: ResolvedContext,
+): DomainState {
+  assertPermission(state, actorId, "MANAGE_WORKSPACE", workspaceId);
+  getWorkspaceMemberOrThrow(state, workspaceId, userId);
+  const current = getUserOrThrow(state, userId);
+  const candidate: User = { ...current };
+
+  if (input.displayName !== undefined) {
+    candidate.displayName = assertNonEmpty(input.displayName, "Имя пользователя");
+  }
+  if (input.email !== undefined) {
+    candidate.email = normalizeUserEmail(input.email);
+  }
+  if ("jobTitle" in input) {
+    candidate.jobTitle = compactOptionalText(input.jobTitle);
+  }
+  if ("avatarColor" in input) {
+    candidate.avatarColor = compactOptionalText(input.avatarColor);
+  }
+  if ("capacityMinutesPerDay" in input) {
+    candidate.capacityMinutesPerDay =
+      input.capacityMinutesPerDay ?? undefined;
+  }
+  assertUserValid(state, candidate);
+
+  const changed =
+    candidate.displayName !== current.displayName ||
+    candidate.email !== current.email ||
+    candidate.jobTitle !== current.jobTitle ||
+    candidate.avatarColor !== current.avatarColor ||
+    candidate.capacityMinutesPerDay !== current.capacityMinutesPerDay;
+  if (!changed) return state;
+
+  candidate.updatedAt = context.now();
+  return addActivity(
+    {
+      ...state,
+      users: state.users.map((user) => (user.id === userId ? candidate : user)),
+    },
+    context,
+    {
+      entityType: "USER",
+      entityId: userId,
+      actorId,
+      eventType: "USER_UPDATED",
+      before: {
+        displayName: current.displayName,
+        email: current.email,
+        jobTitle: current.jobTitle,
+        avatarColor: current.avatarColor,
+        capacityMinutesPerDay: current.capacityMinutesPerDay,
+      },
+      after: {
+        displayName: candidate.displayName,
+        email: candidate.email,
+        jobTitle: candidate.jobTitle,
+        avatarColor: candidate.avatarColor,
+        capacityMinutesPerDay: candidate.capacityMinutesPerDay,
+      },
+      metadata: { workspaceId },
+    },
+  );
+}
+
+function setUserRole(
+  state: DomainState,
+  actorId: EntityId,
+  workspaceId: EntityId,
+  userId: EntityId,
+  role: WorkspaceRole,
+  context: ResolvedContext,
+): DomainState {
+  assertPermission(state, actorId, "MANAGE_WORKSPACE", workspaceId);
+  if (!WORKSPACE_ROLES.includes(role)) {
+    throw new DomainError("INVALID_INPUT", "Роль пользователя не поддерживается.", {
+      role,
+    });
+  }
+  const member = getWorkspaceMemberOrThrow(state, workspaceId, userId);
+  if (member.role === role) return state;
+
+  const user = getUserOrThrow(state, userId);
+  if (member.role === "ADMIN" && role !== "ADMIN" && user.status === "ACTIVE") {
+    assertAdminCanBeRemoved(state, workspaceId, userId);
+  }
+
+  const updatedMember: WorkspaceMember = {
+    ...member,
+    role,
+    updatedAt: context.now(),
+  };
+  return addActivity(
+    {
+      ...state,
+      workspaceMembers: state.workspaceMembers.map((candidate) =>
+        candidate.id === member.id ? updatedMember : candidate,
+      ),
+    },
+    context,
+    {
+      entityType: "USER",
+      entityId: userId,
+      actorId,
+      eventType: "USER_ROLE_CHANGED",
+      before: { role: member.role },
+      after: { role },
+      metadata: { workspaceId },
+    },
+  );
+}
+
+function setUserStatus(
+  state: DomainState,
+  actorId: EntityId,
+  workspaceId: EntityId,
+  userId: EntityId,
+  status: UserStatus,
+  context: ResolvedContext,
+): DomainState {
+  assertPermission(state, actorId, "MANAGE_WORKSPACE", workspaceId);
+  if (!USER_STATUSES.includes(status)) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Статус пользователя не поддерживается.",
+      { status },
+    );
+  }
+  const member = getWorkspaceMemberOrThrow(state, workspaceId, userId);
+  const current = getUserOrThrow(state, userId);
+  if (current.status === status) return state;
+
+  if (status === "INACTIVE") {
+    if (actorId === userId || state.currentUserId === userId) {
+      throw new DomainError(
+        "INVALID_INPUT",
+        "Нельзя деактивировать собственную или текущую учетную запись.",
+        { userId },
+      );
+    }
+    if (member.role === "ADMIN") {
+      assertAdminCanBeRemoved(state, workspaceId, userId);
+    }
+    if (state.activeTimers.some((timer) => timer.userId === userId)) {
+      throw new DomainError(
+        "INVALID_INPUT",
+        "Перед деактивацией пользователя завершите его активный таймер.",
+        { userId },
+      );
+    }
+  }
+
+  const candidate: User = {
+    ...current,
+    status,
+    updatedAt: context.now(),
+  };
+  return addActivity(
+    {
+      ...state,
+      users: state.users.map((user) => (user.id === userId ? candidate : user)),
+    },
+    context,
+    {
+      entityType: "USER",
+      entityId: userId,
+      actorId,
+      eventType: "USER_STATUS_CHANGED",
+      before: { status: current.status },
+      after: { status },
+      metadata: { workspaceId },
+    },
+  );
+}
+
+function createProject(
+  state: DomainState,
+  actorId: EntityId,
+  input: CreateProjectInput,
+  context: ResolvedContext,
+): DomainState {
+  assertPermission(state, actorId, "MANAGE_PROJECTS", input.workspaceId);
+  const timestamp = context.now();
+  const status = input.status ?? "PLANNED";
+  const health =
+    status === "PAUSED"
+      ? "PAUSED"
+      : status === "COMPLETED"
+        ? "DONE"
+        : input.health ?? "ON_TRACK";
+  const project: Project = {
+    id: input.id ?? context.createId("project"),
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    workspaceId: input.workspaceId,
+    teamId: input.teamId,
+    key: normalizeProjectKey(input.key),
+    name: input.name.trim(),
+    ownerId: input.ownerId,
+    status,
+    health,
+    typeSchemeId:
+      input.typeSchemeId ?? state.workItemTypeSchemes[0]?.id ?? "",
+    workflowSchemeId:
+      input.workflowSchemeId ?? state.workflowSchemes[0]?.id ?? "",
+    summary: compactOptionalText(input.summary),
+    description: compactOptionalText(input.description),
+    startDate: input.startDate,
+    targetDate: input.targetDate,
+    color: compactOptionalText(input.color),
+  };
+  assertProjectValid(state, project);
+
+  return addActivity(
+    { ...state, projects: [...state.projects, project] },
+    context,
+    {
+      entityType: "PROJECT",
+      entityId: project.id,
+      actorId,
+      eventType: "PROJECT_CREATED",
+      after: { key: project.key, name: project.name, status: project.status },
+    },
+  );
+}
+
+function updateProject(
+  state: DomainState,
+  actorId: EntityId,
+  projectId: EntityId,
+  input: UpdateProjectInput,
+  context: ResolvedContext,
+): DomainState {
+  const current = getProjectOrThrow(state, projectId);
+  assertPermission(state, actorId, "MANAGE_PROJECTS", current.workspaceId);
+  if (current.archivedAt) {
+    throw new DomainError("INVALID_INPUT", "Архивированный проект нельзя изменить.");
+  }
+
+  const candidate: Project = { ...current, updatedAt: context.now() };
+  if (input.key !== undefined) candidate.key = normalizeProjectKey(input.key);
+  if (input.name !== undefined) candidate.name = input.name.trim();
+  if (input.ownerId !== undefined) candidate.ownerId = input.ownerId;
+  if (input.status !== undefined) candidate.status = input.status;
+  if (input.health !== undefined) candidate.health = input.health;
+  if ("summary" in input) candidate.summary = compactOptionalText(input.summary);
+  if ("description" in input)
+    candidate.description = compactOptionalText(input.description);
+  if ("startDate" in input) candidate.startDate = input.startDate ?? undefined;
+  if ("targetDate" in input) candidate.targetDate = input.targetDate ?? undefined;
+  if ("color" in input) candidate.color = compactOptionalText(input.color);
+
+  if (candidate.status === "PAUSED") candidate.health = "PAUSED";
+  if (candidate.status === "COMPLETED") candidate.health = "DONE";
+  if (
+    (candidate.status === "ACTIVE" || candidate.status === "PLANNED") &&
+    input.health === undefined &&
+    (current.health === "PAUSED" || current.health === "DONE")
+  ) {
+    candidate.health = "ON_TRACK";
+  }
+
+  assertProjectValid(state, candidate, current);
+  const candidateState = {
+    ...state,
+    projects: state.projects.map((project) =>
+      project.id === projectId ? candidate : project,
+    ),
+  };
+  for (const stage of state.stages.filter((item) => item.projectId === projectId)) {
+    assertStageValid(candidateState, stage);
+  }
+
+  return addActivity(candidateState, context, {
+    entityType: "PROJECT",
+    entityId: projectId,
+    actorId,
+    eventType: "PROJECT_UPDATED",
+    before: {
+      key: current.key,
+      name: current.name,
+      ownerId: current.ownerId,
+      status: current.status,
+      health: current.health,
+      startDate: current.startDate,
+      targetDate: current.targetDate,
+    },
+    after: {
+      key: candidate.key,
+      name: candidate.name,
+      ownerId: candidate.ownerId,
+      status: candidate.status,
+      health: candidate.health,
+      startDate: candidate.startDate,
+      targetDate: candidate.targetDate,
+    },
+  });
+}
+
+function archiveProject(
+  state: DomainState,
+  actorId: EntityId,
+  projectId: EntityId,
+  context: ResolvedContext,
+): DomainState {
+  const current = getProjectOrThrow(state, projectId);
+  assertPermission(state, actorId, "MANAGE_PROJECTS", current.workspaceId);
+  if (current.archivedAt) return state;
+  const timestamp = context.now();
+  const archived: Project = {
+    ...current,
+    status: "ARCHIVED",
+    archivedAt: timestamp,
+    updatedAt: timestamp,
+  };
+  return addActivity(
+    {
+      ...state,
+      projects: state.projects.map((project) =>
+        project.id === projectId ? archived : project,
+      ),
+    },
+    context,
+    {
+      entityType: "PROJECT",
+      entityId: projectId,
+      actorId,
+      eventType: "PROJECT_ARCHIVED",
+      before: { status: current.status },
+      after: { status: archived.status, archivedAt: timestamp },
+    },
+  );
+}
+
+function createStage(
+  state: DomainState,
+  actorId: EntityId,
+  input: CreateStageInput,
+  context: ResolvedContext,
+): DomainState {
+  const project = getProjectOrThrow(state, input.projectId);
+  assertPermission(state, actorId, "MANAGE_STAGES", project.workspaceId);
+  assertProjectMutable(project);
+  const timestamp = context.now();
+  const projectStages = state.stages.filter(
+    (stage) => stage.projectId === input.projectId,
+  );
+  const stage: ProjectStage = {
+    id: input.id ?? context.createId("stage"),
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    projectId: input.projectId,
+    sequence:
+      input.sequence ??
+      projectStages.reduce((maximum, item) => Math.max(maximum, item.sequence), 0) +
+        1,
+    title: input.title.trim(),
+    startDate: input.startDate,
+    endDate: input.endDate,
+    description: compactOptionalText(input.description),
+  };
+  assertStageValid(state, stage);
+  return addActivity(
+    { ...state, stages: [...state.stages, stage] },
+    context,
+    {
+      entityType: "STAGE",
+      entityId: stage.id,
+      actorId,
+      eventType: "STAGE_CREATED",
+      after: { projectId: stage.projectId, sequence: stage.sequence, title: stage.title },
+    },
+  );
+}
+
+function updateStage(
+  state: DomainState,
+  actorId: EntityId,
+  stageId: EntityId,
+  input: UpdateStageInput,
+  context: ResolvedContext,
+): DomainState {
+  const current = getStageOrThrow(state, stageId);
+  const project = getProjectOrThrow(state, current.projectId);
+  assertPermission(state, actorId, "MANAGE_STAGES", project.workspaceId);
+  assertProjectMutable(project);
+  const candidate: ProjectStage = { ...current, updatedAt: context.now() };
+  if (input.title !== undefined) candidate.title = input.title.trim();
+  if (input.startDate !== undefined) candidate.startDate = input.startDate;
+  if (input.endDate !== undefined) candidate.endDate = input.endDate;
+  if ("description" in input)
+    candidate.description = compactOptionalText(input.description);
+  assertStageValid(state, candidate);
+
+  return addActivity(
+    {
+      ...state,
+      stages: state.stages.map((stage) => (stage.id === stageId ? candidate : stage)),
+    },
+    context,
+    {
+      entityType: "STAGE",
+      entityId: stageId,
+      actorId,
+      eventType: "STAGE_UPDATED",
+      before: {
+        title: current.title,
+        startDate: current.startDate,
+        endDate: current.endDate,
+      },
+      after: {
+        title: candidate.title,
+        startDate: candidate.startDate,
+        endDate: candidate.endDate,
+      },
+    },
+  );
+}
+
+function reorderStages(
+  state: DomainState,
+  actorId: EntityId,
+  projectId: EntityId,
+  orderedStageIds: EntityId[],
+  context: ResolvedContext,
+): DomainState {
+  const project = getProjectOrThrow(state, projectId);
+  assertPermission(state, actorId, "MANAGE_STAGES", project.workspaceId);
+  assertProjectMutable(project);
+  const projectStages = state.stages.filter((stage) => stage.projectId === projectId);
+  if (
+    orderedStageIds.length !== projectStages.length ||
+    new Set(orderedStageIds).size !== orderedStageIds.length ||
+    projectStages.some((stage) => !orderedStageIds.includes(stage.id))
+  ) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Новый порядок должен содержать все этапы проекта ровно по одному разу.",
+    );
+  }
+  const timestamp = context.now();
+  const sequenceById = new Map(
+    orderedStageIds.map((stageId, index) => [stageId, index + 1]),
+  );
+  const stages = state.stages.map((stage) => {
+    const sequence = sequenceById.get(stage.id);
+    return sequence === undefined ? stage : { ...stage, sequence, updatedAt: timestamp };
+  });
+  return addActivity({ ...state, stages }, context, {
+    entityType: "PROJECT",
+    entityId: projectId,
+    actorId,
+    eventType: "STAGE_REORDERED",
+    before: {
+      orderedStageIds: [...projectStages]
+        .sort((left, right) => left.sequence - right.sequence)
+        .map((stage) => stage.id),
+    },
+    after: { orderedStageIds },
+  });
+}
+
+function deleteStage(
+  state: DomainState,
+  actorId: EntityId,
+  stageId: EntityId,
+  context: ResolvedContext,
+): DomainState {
+  const stage = getStageOrThrow(state, stageId);
+  const project = getProjectOrThrow(state, stage.projectId);
+  assertPermission(state, actorId, "MANAGE_STAGES", project.workspaceId);
+  assertProjectMutable(project);
+  if (
+    state.workItems.some(
+      (item) => item.projectId === project.id && getEffectiveStageId(state, item) === stageId,
+    )
+  ) {
+    throw new DomainError(
+      "ENTITY_IN_USE",
+      "Нельзя удалить этап, пока к нему привязаны рабочие элементы.",
+    );
+  }
+  const timestamp = context.now();
+  const remainingProjectStages = state.stages
+    .filter((candidate) => candidate.projectId === project.id && candidate.id !== stageId)
+    .sort((left, right) => left.sequence - right.sequence);
+  const sequenceById = new Map(
+    remainingProjectStages.map((candidate, index) => [candidate.id, index + 1]),
+  );
+  const stages = state.stages
+    .filter((candidate) => candidate.id !== stageId)
+    .map((candidate) => {
+      const sequence = sequenceById.get(candidate.id);
+      return sequence === undefined
+        ? candidate
+        : { ...candidate, sequence, updatedAt: timestamp };
+    });
+  return addActivity({ ...state, stages }, context, {
+    entityType: "STAGE",
+    entityId: stageId,
+    actorId,
+    eventType: "STAGE_DELETED",
+    before: { projectId: stage.projectId, sequence: stage.sequence, title: stage.title },
+  });
+}
+
+function defaultTypeId(state: DomainState, project: Project): EntityId {
+  const scheme = state.workItemTypeSchemes.find(
+    (candidate) => candidate.id === project.typeSchemeId,
+  );
+  const task = state.workItemTypes.find(
+    (candidate) => candidate.key === "TASK" && scheme?.workItemTypeIds.includes(candidate.id),
+  );
+  if (!task) {
+    throw new DomainError("INVALID_INPUT", "В проекте не настроен тип «Задача» по умолчанию.");
+  }
+  return task.id;
+}
+
+function createWorkItem(
+  state: DomainState,
+  actorId: EntityId,
+  input: CreateWorkItemInput,
+  context: ResolvedContext,
+): DomainState {
+  const project = getProjectOrThrow(state, input.projectId);
+  assertPermission(state, actorId, "CREATE_WORK_ITEMS", project.workspaceId);
+  assertProjectMutable(project);
+  const timestamp = context.now();
+  const typeId = input.typeId ?? defaultTypeId(state, project);
+  const status = input.statusId
+    ? getWorkflowStatusOrThrow(state, input.statusId)
+    : getInitialStatusForType(state, project.id, typeId);
+  const sequence =
+    state.workItems
+      .filter((item) => item.projectId === project.id)
+      .reduce((maximum, item) => Math.max(maximum, item.sequence), 0) + 1;
+  const item: WorkItem = {
+    id: input.id ?? context.createId("work-item"),
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    projectId: project.id,
+    sequence,
+    typeId,
+    title: input.title.trim(),
+    statusId: status.id,
+    reporterId: input.reporterId ?? actorId,
+    priority: input.priority ?? "MEDIUM",
+    planningBucket: input.planningBucket ?? "BACKLOG",
+    description: compactOptionalText(input.description),
+    assigneeId: input.assigneeId,
+    startDate: input.startDate,
+    dueDate: input.dueDate,
+    originalEstimateMinutes: input.originalEstimateMinutes,
+    remainingEstimateMinutes: input.remainingEstimateMinutes,
+    labels: normalizeLabels(input.labels ?? []),
+    parentId: input.parentId,
+    directStageId: input.directStageId,
+    completedAt: status.category === "DONE" ? timestamp : undefined,
+  };
+  const candidateState = { ...state, workItems: [...state.workItems, item] };
+  assertWorkItemPlacementValid(candidateState, item);
+
+  return addActivity(candidateState, context, {
+    entityType: "WORK_ITEM",
+    entityId: item.id,
+    actorId,
+    eventType: "WORK_ITEM_CREATED",
+    after: {
+      projectId: item.projectId,
+      sequence: item.sequence,
+      typeId: item.typeId,
+      title: item.title,
+      statusId: item.statusId,
+      planningBucket: item.planningBucket,
+      assigneeId: item.assigneeId,
+      startDate: item.startDate,
+      dueDate: item.dueDate,
+      originalEstimateMinutes: item.originalEstimateMinutes,
+      remainingEstimateMinutes: item.remainingEstimateMinutes,
+      parentId: item.parentId,
+      effectiveStageId: getEffectiveStageId(candidateState, item),
+    },
+  });
+}
+
+function updateWorkItem(
+  state: DomainState,
+  actorId: EntityId,
+  workItemId: EntityId,
+  input: UpdateWorkItemInput,
+  context: ResolvedContext,
+): DomainState {
+  const current = getWorkItemOrThrow(state, workItemId);
+  const project = getProjectOrThrow(state, current.projectId);
+  assertPermission(state, actorId, "EDIT_WORK_ITEMS", project.workspaceId);
+  assertProjectMutable(project);
+  if (current.archivedAt) {
+    throw new DomainError("INVALID_INPUT", "Архивированный элемент нельзя изменить.");
+  }
+  const beforeEffectiveStageId = getEffectiveStageId(state, current);
+  const candidate: WorkItem = { ...current, updatedAt: context.now() };
+
+  if (input.title !== undefined) candidate.title = input.title.trim();
+  if (input.typeId !== undefined) candidate.typeId = input.typeId;
+  if ("description" in input)
+    candidate.description = compactOptionalText(input.description);
+  if ("assigneeId" in input) {
+    if (input.assigneeId === null) delete candidate.assigneeId;
+    else candidate.assigneeId = input.assigneeId;
+  }
+  if (input.priority !== undefined) candidate.priority = input.priority;
+  if ("startDate" in input) {
+    if (input.startDate === null) delete candidate.startDate;
+    else candidate.startDate = input.startDate;
+  }
+  if ("dueDate" in input) {
+    if (input.dueDate === null) delete candidate.dueDate;
+    else candidate.dueDate = input.dueDate;
+  }
+  if ("originalEstimateMinutes" in input) {
+    if (input.originalEstimateMinutes === null) {
+      delete candidate.originalEstimateMinutes;
+    } else {
+      candidate.originalEstimateMinutes = input.originalEstimateMinutes;
+    }
+  }
+  if ("remainingEstimateMinutes" in input) {
+    if (input.remainingEstimateMinutes === null) {
+      delete candidate.remainingEstimateMinutes;
+    } else {
+      candidate.remainingEstimateMinutes = input.remainingEstimateMinutes;
+    }
+  }
+  if (input.labels !== undefined) candidate.labels = normalizeLabels(input.labels);
+  if ("parentId" in input) {
+    if (input.parentId === null) delete candidate.parentId;
+    else {
+      candidate.parentId = input.parentId;
+      delete candidate.directStageId;
+    }
+  }
+  if ("directStageId" in input) {
+    if (input.directStageId === null) delete candidate.directStageId;
+    else candidate.directStageId = input.directStageId;
+  }
+
+  const newWorkflow = getWorkflowForType(state, project.id, candidate.typeId);
+  if (
+    !state.workflowStatuses.some(
+      (status) => status.id === candidate.statusId && status.workflowId === newWorkflow.id,
+    )
+  ) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Смена типа требует миграции текущего статуса в другой workflow.",
+    );
+  }
+
+  const candidateState = {
+    ...state,
+    workItems: state.workItems.map((item) =>
+      item.id === workItemId ? candidate : item,
+    ),
+  };
+  assertWorkItemPlacementValid(candidateState, candidate);
+  for (const child of getWorkItemChildren(candidateState, candidate.id)) {
+    assertWorkItemPlacementValid(candidateState, child);
+  }
+  const afterEffectiveStageId = getEffectiveStageId(candidateState, candidate);
+
+  return addActivity(candidateState, context, {
+    entityType: "WORK_ITEM",
+    entityId: workItemId,
+    actorId,
+    eventType: "WORK_ITEM_UPDATED",
+    before: {
+      title: current.title,
+      typeId: current.typeId,
+      assigneeId: current.assigneeId,
+      priority: current.priority,
+      startDate: current.startDate,
+      dueDate: current.dueDate,
+      originalEstimateMinutes: current.originalEstimateMinutes,
+      remainingEstimateMinutes: current.remainingEstimateMinutes,
+      labels: current.labels,
+      parentId: current.parentId,
+      directStageId: current.directStageId,
+      effectiveStageId: beforeEffectiveStageId,
+    },
+    after: {
+      title: candidate.title,
+      typeId: candidate.typeId,
+      assigneeId: candidate.assigneeId,
+      priority: candidate.priority,
+      startDate: candidate.startDate,
+      dueDate: candidate.dueDate,
+      originalEstimateMinutes: candidate.originalEstimateMinutes,
+      remainingEstimateMinutes: candidate.remainingEstimateMinutes,
+      labels: candidate.labels,
+      parentId: candidate.parentId,
+      directStageId: candidate.directStageId,
+      effectiveStageId: afterEffectiveStageId,
+    },
+  });
+}
+
+function archiveWorkItem(
+  state: DomainState,
+  actorId: EntityId,
+  workItemId: EntityId,
+  context: ResolvedContext,
+): DomainState {
+  const current = getWorkItemOrThrow(state, workItemId);
+  const project = getProjectOrThrow(state, current.projectId);
+  assertPermission(state, actorId, "ARCHIVE_WORK_ITEMS", project.workspaceId);
+  assertProjectMutable(project);
+  if (current.archivedAt) return state;
+  if (getWorkItemChildren(state, workItemId).some((child) => !child.archivedAt)) {
+    throw new DomainError(
+      "ENTITY_IN_USE",
+      "Сначала архивируйте дочерние рабочие элементы.",
+    );
+  }
+  const timestamp = context.now();
+  const archived = { ...current, archivedAt: timestamp, updatedAt: timestamp };
+  return addActivity(
+    {
+      ...state,
+      workItems: state.workItems.map((item) =>
+        item.id === workItemId ? archived : item,
+      ),
+    },
+    context,
+    {
+      entityType: "WORK_ITEM",
+      entityId: workItemId,
+      actorId,
+      eventType: "WORK_ITEM_ARCHIVED",
+      after: { archivedAt: timestamp },
+    },
+  );
+}
+
+function transitionWorkItem(
+  state: DomainState,
+  actorId: EntityId,
+  workItemId: EntityId,
+  transitionId: EntityId,
+  context: ResolvedContext,
+): DomainState {
+  const current = getWorkItemOrThrow(state, workItemId);
+  if (current.archivedAt) {
+    throw new DomainError("INVALID_TRANSITION", "Архивированный элемент нельзя перемещать.");
+  }
+  const project = getProjectOrThrow(state, current.projectId);
+  assertProjectMutable(project);
+  const transition = assertTransitionAvailable(
+    state,
+    workItemId,
+    transitionId,
+    actorId,
+  );
+  const targetStatus = getWorkflowStatusOrThrow(state, transition.toStatusId);
+  const timestamp = context.now();
+  const updated: WorkItem = {
+    ...current,
+    statusId: targetStatus.id,
+    completedAt: targetStatus.category === "DONE" ? timestamp : undefined,
+    updatedAt: timestamp,
+  };
+  return addActivity(
+    {
+      ...state,
+      workItems: state.workItems.map((item) =>
+        item.id === workItemId ? updated : item,
+      ),
+    },
+    context,
+    {
+      entityType: "WORK_ITEM",
+      entityId: workItemId,
+      actorId,
+      eventType: "WORK_ITEM_STATUS_TRANSITIONED",
+      before: { statusId: current.statusId, completedAt: current.completedAt },
+      after: { statusId: updated.statusId, completedAt: updated.completedAt },
+      metadata: { transitionId: transition.id, transitionName: transition.name },
+    },
+  );
+}
+
+function setPlanningBucket(
+  state: DomainState,
+  actorId: EntityId,
+  workItemId: EntityId,
+  planningBucket: PlanningBucket,
+  context: ResolvedContext,
+): DomainState {
+  const current = getWorkItemOrThrow(state, workItemId);
+  const project = getProjectOrThrow(state, current.projectId);
+  assertPermission(state, actorId, "EDIT_WORK_ITEMS", project.workspaceId);
+  assertProjectMutable(project);
+  if (current.archivedAt) {
+    throw new DomainError("INVALID_INPUT", "Архивированный элемент нельзя планировать.");
+  }
+  if (current.planningBucket === planningBucket) return state;
+  const updated = { ...current, planningBucket, updatedAt: context.now() };
+  return addActivity(
+    {
+      ...state,
+      workItems: state.workItems.map((item) =>
+        item.id === workItemId ? updated : item,
+      ),
+    },
+    context,
+    {
+      entityType: "WORK_ITEM",
+      entityId: workItemId,
+      actorId,
+      eventType: "WORK_ITEM_PLANNING_BUCKET_CHANGED",
+      before: { planningBucket: current.planningBucket, statusId: current.statusId },
+      after: { planningBucket, statusId: current.statusId },
+    },
+  );
+}
+
+function addComment(
+  state: DomainState,
+  actorId: EntityId,
+  workItemId: EntityId,
+  body: string,
+  commentId: EntityId | undefined,
+  context: ResolvedContext,
+): DomainState {
+  const workItem = getWorkItemOrThrow(state, workItemId);
+  const project = getProjectOrThrow(state, workItem.projectId);
+  assertPermission(state, actorId, "ADD_COMMENTS", project.workspaceId);
+  assertProjectMutable(project);
+  if (workItem.archivedAt) {
+    throw new DomainError("INVALID_INPUT", "Нельзя комментировать архивный элемент.");
+  }
+  const normalizedBody = assertNonEmpty(body, "Комментарий");
+  const timestamp = context.now();
+  const comment: Comment = {
+    id: commentId ?? context.createId("comment"),
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    workItemId,
+    authorId: actorId,
+    body: normalizedBody,
+  };
+  return addActivity(
+    { ...state, comments: [...state.comments, comment] },
+    context,
+    {
+      entityType: "WORK_ITEM",
+      entityId: workItemId,
+      actorId,
+      eventType: "COMMENT_ADDED",
+      metadata: { commentId: comment.id },
+    },
+  );
+}
+
+function assertWorkItemAcceptsTime(
+  state: DomainState,
+  actorId: EntityId,
+  workItem: WorkItem,
+): Project {
+  const project = getProjectOrThrow(state, workItem.projectId);
+  assertPermission(state, actorId, "TRACK_TIME", project.workspaceId);
+  assertProjectMutable(project);
+  if (workItem.archivedAt) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Нельзя учитывать время в архивном рабочем элементе.",
+    );
+  }
+  return project;
+}
+
+function assertCanChangeWorklog(
+  state: DomainState,
+  actorId: EntityId,
+  worklog: Worklog,
+): WorkItem {
+  const workItem = getWorkItemOrThrow(state, worklog.workItemId);
+  const project = getProjectOrThrow(state, workItem.projectId);
+  assertPermission(
+    state,
+    actorId,
+    worklog.authorId === actorId ? "TRACK_TIME" : "MANAGE_WORKLOGS",
+    project.workspaceId,
+  );
+  assertProjectMutable(project);
+  if (workItem.archivedAt) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Нельзя изменять учет времени архивного рабочего элемента.",
+    );
+  }
+  return workItem;
+}
+
+function resolveRemainingEstimate(
+  workItem: WorkItem,
+  mode: RemainingEstimateMode,
+  requestedMinutes: number | undefined,
+  spentDeltaMinutes: number,
+  totalSpentAfter: number,
+): number | undefined {
+  if (mode === "SET") {
+    if (requestedMinutes === undefined) {
+      throw new DomainError(
+        "INVALID_INPUT",
+        "Для режима SET укажите оставшуюся оценку.",
+      );
+    }
+    assertNonNegativeInteger(requestedMinutes, "Оставшаяся оценка");
+    return requestedMinutes;
+  }
+  if (requestedMinutes !== undefined) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Оставшаяся оценка передается только для режима SET.",
+    );
+  }
+  if (mode === "KEEP") return workItem.remainingEstimateMinutes;
+  if (workItem.remainingEstimateMinutes !== undefined) {
+    return Math.max(0, workItem.remainingEstimateMinutes - spentDeltaMinutes);
+  }
+  if (workItem.originalEstimateMinutes !== undefined) {
+    return Math.max(0, workItem.originalEstimateMinutes - totalSpentAfter);
+  }
+  return undefined;
+}
+
+function logWork(
+  state: DomainState,
+  actorId: EntityId,
+  workItemId: EntityId,
+  input: LogWorkInput,
+  context: ResolvedContext,
+): DomainState {
+  const workItem = getWorkItemOrThrow(state, workItemId);
+  assertWorkItemAcceptsTime(state, actorId, workItem);
+  assertPositiveInteger(input.durationMinutes, "Затраченное время");
+  const workDate = assertNonEmpty(input.workDate, "Дата работы");
+  const timestamp = context.now();
+  const worklog: Worklog = {
+    id: input.id ?? context.createId("worklog"),
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    workItemId,
+    authorId: actorId,
+    workDate,
+    durationMinutes: input.durationMinutes,
+    description: compactOptionalText(input.description),
+  };
+  if (state.worklogs.some((candidate) => candidate.id === worklog.id)) {
+    throw new DomainError("INVALID_INPUT", "Запись времени с таким id уже существует.", {
+      worklogId: worklog.id,
+    });
+  }
+  const totalSpentAfter =
+    getWorkItemTimeSpentMinutes(state, workItemId) + input.durationMinutes;
+  const remainingEstimateMinutes = resolveRemainingEstimate(
+    workItem,
+    input.remainingEstimateMode,
+    input.remainingEstimateMinutes,
+    input.durationMinutes,
+    totalSpentAfter,
+  );
+  const updatedWorkItem: WorkItem = {
+    ...workItem,
+    updatedAt: timestamp,
+    remainingEstimateMinutes,
+  };
+  const candidateState: DomainState = {
+    ...state,
+    workItems: state.workItems.map((candidate) =>
+      candidate.id === workItemId ? updatedWorkItem : candidate,
+    ),
+    worklogs: [...state.worklogs, worklog],
+  };
+
+  return addActivity(candidateState, context, {
+    entityType: "WORKLOG",
+    entityId: worklog.id,
+    actorId,
+    eventType: "WORKLOG_CREATED",
+    after: {
+      workItemId,
+      authorId: actorId,
+      workDate,
+      durationMinutes: worklog.durationMinutes,
+      remainingEstimateMinutes,
+    },
+  });
+}
+
+function updateWorklog(
+  state: DomainState,
+  actorId: EntityId,
+  worklogId: EntityId,
+  input: UpdateWorklogInput,
+  context: ResolvedContext,
+): DomainState {
+  const current = getWorklogOrThrow(state, worklogId);
+  const workItem = assertCanChangeWorklog(state, actorId, current);
+  const durationMinutes = input.durationMinutes ?? current.durationMinutes;
+  assertPositiveInteger(durationMinutes, "Затраченное время");
+  const workDate =
+    input.workDate === undefined
+      ? current.workDate
+      : assertNonEmpty(input.workDate, "Дата работы");
+  const timestamp = context.now();
+  const updated: Worklog = {
+    ...current,
+    updatedAt: timestamp,
+    workDate,
+    durationMinutes,
+  };
+  if ("description" in input) {
+    updated.description = compactOptionalText(input.description);
+  }
+  const spentDeltaMinutes = durationMinutes - current.durationMinutes;
+  const totalSpentAfter =
+    getWorkItemTimeSpentMinutes(state, current.workItemId) + spentDeltaMinutes;
+  const remainingEstimateMinutes = resolveRemainingEstimate(
+    workItem,
+    input.remainingEstimateMode ?? "KEEP",
+    input.remainingEstimateMinutes,
+    spentDeltaMinutes,
+    totalSpentAfter,
+  );
+  const updatedWorkItem: WorkItem = {
+    ...workItem,
+    updatedAt: timestamp,
+    remainingEstimateMinutes,
+  };
+  const candidateState: DomainState = {
+    ...state,
+    workItems: state.workItems.map((candidate) =>
+      candidate.id === workItem.id ? updatedWorkItem : candidate,
+    ),
+    worklogs: state.worklogs.map((candidate) =>
+      candidate.id === worklogId ? updated : candidate,
+    ),
+  };
+
+  return addActivity(candidateState, context, {
+    entityType: "WORKLOG",
+    entityId: worklogId,
+    actorId,
+    eventType: "WORKLOG_UPDATED",
+    before: {
+      workDate: current.workDate,
+      durationMinutes: current.durationMinutes,
+      description: current.description,
+      remainingEstimateMinutes: workItem.remainingEstimateMinutes,
+    },
+    after: {
+      workDate: updated.workDate,
+      durationMinutes: updated.durationMinutes,
+      description: updated.description,
+      remainingEstimateMinutes,
+    },
+    metadata: { workItemId: current.workItemId, authorId: current.authorId },
+  });
+}
+
+function deleteWorklog(
+  state: DomainState,
+  actorId: EntityId,
+  worklogId: EntityId,
+  context: ResolvedContext,
+): DomainState {
+  const worklog = getWorklogOrThrow(state, worklogId);
+  const workItem = assertCanChangeWorklog(state, actorId, worklog);
+  const timestamp = context.now();
+  const candidateState: DomainState = {
+    ...state,
+    workItems: state.workItems.map((candidate) =>
+      candidate.id === workItem.id
+        ? { ...candidate, updatedAt: timestamp }
+        : candidate,
+    ),
+    worklogs: state.worklogs.filter((candidate) => candidate.id !== worklogId),
+  };
+  return addActivity(candidateState, context, {
+    entityType: "WORKLOG",
+    entityId: worklogId,
+    actorId,
+    eventType: "WORKLOG_DELETED",
+    before: {
+      workItemId: worklog.workItemId,
+      authorId: worklog.authorId,
+      workDate: worklog.workDate,
+      durationMinutes: worklog.durationMinutes,
+    },
+  });
+}
+
+function startTimer(
+  state: DomainState,
+  actorId: EntityId,
+  workItemId: EntityId,
+  context: ResolvedContext,
+): DomainState {
+  const workItem = getWorkItemOrThrow(state, workItemId);
+  assertWorkItemAcceptsTime(state, actorId, workItem);
+  const currentTimer = getActiveTimerForUser(state, actorId);
+  if (currentTimer) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Сначала остановите или отмените текущий таймер.",
+      { activeWorkItemId: currentTimer.workItemId },
+    );
+  }
+  const startedAt = context.now();
+  const candidateState: DomainState = {
+    ...state,
+    activeTimers: [
+      ...state.activeTimers,
+      { userId: actorId, workItemId, startedAt },
+    ],
+  };
+  return addActivity(candidateState, context, {
+    entityType: "WORK_ITEM",
+    entityId: workItemId,
+    actorId,
+    eventType: "TIMER_STARTED",
+    after: { userId: actorId, startedAt },
+  });
+}
+
+function stopTimer(
+  state: DomainState,
+  actorId: EntityId,
+  description: string | undefined,
+  context: ResolvedContext,
+): DomainState {
+  const timer = getActiveTimerForUser(state, actorId);
+  if (!timer) {
+    throw new DomainError("NOT_FOUND", "Активный таймер не найден.", { actorId });
+  }
+  const stoppedAt = context.now();
+  const elapsedMs = Date.parse(stoppedAt) - Date.parse(timer.startedAt);
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Время остановки таймера не может быть раньше времени запуска.",
+      { startedAt: timer.startedAt, stoppedAt },
+    );
+  }
+  const durationMinutes = Math.max(1, Math.ceil(elapsedMs / 60_000));
+  const withoutTimer: DomainState = {
+    ...state,
+    activeTimers: state.activeTimers.filter((candidate) => candidate.userId !== actorId),
+  };
+  const withWorklog = logWork(
+    withoutTimer,
+    actorId,
+    timer.workItemId,
+    {
+      workDate: stoppedAt.slice(0, 10),
+      durationMinutes,
+      description,
+      remainingEstimateMode: "AUTO",
+    },
+    context,
+  );
+  const worklog = withWorklog.worklogs.at(-1);
+  return addActivity(withWorklog, context, {
+    entityType: "WORK_ITEM",
+    entityId: timer.workItemId,
+    actorId,
+    eventType: "TIMER_STOPPED",
+    after: {
+      startedAt: timer.startedAt,
+      stoppedAt,
+      durationMinutes,
+      worklogId: worklog?.id,
+    },
+  });
+}
+
+function discardTimer(
+  state: DomainState,
+  actorId: EntityId,
+  context: ResolvedContext,
+): DomainState {
+  const timer = getActiveTimerForUser(state, actorId);
+  if (!timer) {
+    throw new DomainError("NOT_FOUND", "Активный таймер не найден.", { actorId });
+  }
+  const workItem = getWorkItemOrThrow(state, timer.workItemId);
+  const project = getProjectOrThrow(state, workItem.projectId);
+  assertPermission(state, actorId, "TRACK_TIME", project.workspaceId);
+  const candidateState: DomainState = {
+    ...state,
+    activeTimers: state.activeTimers.filter((candidate) => candidate.userId !== actorId),
+  };
+  return addActivity(candidateState, context, {
+    entityType: "WORK_ITEM",
+    entityId: timer.workItemId,
+    actorId,
+    eventType: "TIMER_DISCARDED",
+    before: { userId: actorId, startedAt: timer.startedAt },
+  });
+}
+
+function scheduleWorkItem(
+  state: DomainState,
+  actorId: EntityId,
+  workItemId: EntityId,
+  assigneeId: EntityId,
+  startDate: string,
+  dueDate: string,
+  context: ResolvedContext,
+): DomainState {
+  const current = getWorkItemOrThrow(state, workItemId);
+  const project = getProjectOrThrow(state, current.projectId);
+  assertPermission(state, actorId, "EDIT_WORK_ITEMS", project.workspaceId);
+  assertProjectMutable(project);
+  if (current.archivedAt) {
+    throw new DomainError("INVALID_INPUT", "Архивированный элемент нельзя планировать.");
+  }
+  const candidate: WorkItem = {
+    ...current,
+    updatedAt: context.now(),
+    assigneeId,
+    startDate: assertNonEmpty(startDate, "Дата начала"),
+    dueDate: assertNonEmpty(dueDate, "Срок выполнения"),
+  };
+  const candidateState: DomainState = {
+    ...state,
+    workItems: state.workItems.map((item) =>
+      item.id === workItemId ? candidate : item,
+    ),
+  };
+  assertWorkItemPlacementValid(candidateState, candidate);
+  return addActivity(candidateState, context, {
+    entityType: "WORK_ITEM",
+    entityId: workItemId,
+    actorId,
+    eventType: "WORK_ITEM_SCHEDULED",
+    before: {
+      assigneeId: current.assigneeId,
+      startDate: current.startDate,
+      dueDate: current.dueDate,
+    },
+    after: { assigneeId, startDate: candidate.startDate, dueDate: candidate.dueDate },
+  });
+}
+
+export function applyDomainCommand(
+  state: DomainState,
+  command: DomainCommand,
+  executionContext?: CommandExecutionContext,
+): DomainState {
+  const context = resolveContext(executionContext);
+  let nextState: DomainState;
+
+  switch (command.type) {
+    case "SET_CURRENT_USER":
+      nextState = setCurrentUser(state, command.userId);
+      break;
+    case "ADD_WORKSPACE_USER":
+      nextState = addWorkspaceUser(
+        state,
+        command.actorId,
+        command.input,
+        context,
+      );
+      break;
+    case "UPDATE_USER":
+      nextState = updateUser(
+        state,
+        command.actorId,
+        command.workspaceId,
+        command.userId,
+        command.input,
+        context,
+      );
+      break;
+    case "SET_USER_ROLE":
+      nextState = setUserRole(
+        state,
+        command.actorId,
+        command.workspaceId,
+        command.userId,
+        command.role,
+        context,
+      );
+      break;
+    case "SET_USER_STATUS":
+      nextState = setUserStatus(
+        state,
+        command.actorId,
+        command.workspaceId,
+        command.userId,
+        command.status,
+        context,
+      );
+      break;
+    case "CREATE_PROJECT":
+      nextState = createProject(state, command.actorId, command.input, context);
+      break;
+    case "UPDATE_PROJECT":
+      nextState = updateProject(
+        state,
+        command.actorId,
+        command.projectId,
+        command.input,
+        context,
+      );
+      break;
+    case "ARCHIVE_PROJECT":
+      nextState = archiveProject(state, command.actorId, command.projectId, context);
+      break;
+    case "CREATE_STAGE":
+      nextState = createStage(state, command.actorId, command.input, context);
+      break;
+    case "UPDATE_STAGE":
+      nextState = updateStage(
+        state,
+        command.actorId,
+        command.stageId,
+        command.input,
+        context,
+      );
+      break;
+    case "REORDER_STAGES":
+      nextState = reorderStages(
+        state,
+        command.actorId,
+        command.projectId,
+        command.orderedStageIds,
+        context,
+      );
+      break;
+    case "DELETE_STAGE":
+      nextState = deleteStage(state, command.actorId, command.stageId, context);
+      break;
+    case "CREATE_WORK_ITEM":
+      nextState = createWorkItem(state, command.actorId, command.input, context);
+      break;
+    case "UPDATE_WORK_ITEM":
+      nextState = updateWorkItem(
+        state,
+        command.actorId,
+        command.workItemId,
+        command.input,
+        context,
+      );
+      break;
+    case "ARCHIVE_WORK_ITEM":
+      nextState = archiveWorkItem(
+        state,
+        command.actorId,
+        command.workItemId,
+        context,
+      );
+      break;
+    case "TRANSITION_WORK_ITEM":
+      nextState = transitionWorkItem(
+        state,
+        command.actorId,
+        command.workItemId,
+        command.transitionId,
+        context,
+      );
+      break;
+    case "SET_PLANNING_BUCKET":
+      nextState = setPlanningBucket(
+        state,
+        command.actorId,
+        command.workItemId,
+        command.planningBucket,
+        context,
+      );
+      break;
+    case "ADD_COMMENT":
+      nextState = addComment(
+        state,
+        command.actorId,
+        command.workItemId,
+        command.body,
+        command.commentId,
+        context,
+      );
+      break;
+    case "LOG_WORK":
+      nextState = logWork(
+        state,
+        command.actorId,
+        command.workItemId,
+        command.input,
+        context,
+      );
+      break;
+    case "UPDATE_WORKLOG":
+      nextState = updateWorklog(
+        state,
+        command.actorId,
+        command.worklogId,
+        command.input,
+        context,
+      );
+      break;
+    case "DELETE_WORKLOG":
+      nextState = deleteWorklog(
+        state,
+        command.actorId,
+        command.worklogId,
+        context,
+      );
+      break;
+    case "START_TIMER":
+      nextState = startTimer(
+        state,
+        command.actorId,
+        command.workItemId,
+        context,
+      );
+      break;
+    case "STOP_TIMER":
+      nextState = stopTimer(
+        state,
+        command.actorId,
+        command.description,
+        context,
+      );
+      break;
+    case "DISCARD_TIMER":
+      nextState = discardTimer(state, command.actorId, context);
+      break;
+    case "SCHEDULE_WORK_ITEM":
+      nextState = scheduleWorkItem(
+        state,
+        command.actorId,
+        command.workItemId,
+        command.assigneeId,
+        command.startDate,
+        command.dueDate,
+        context,
+      );
+      break;
+    default: {
+      const exhaustive: never = command;
+      throw new DomainError("INVALID_INPUT", "Неизвестная доменная команда.", {
+        command: exhaustive,
+      });
+    }
+  }
+
+  assertDomainStateIntegrity(nextState);
+  return nextState;
+}

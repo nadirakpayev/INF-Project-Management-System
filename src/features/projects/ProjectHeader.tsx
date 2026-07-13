@@ -1,0 +1,117 @@
+import Menu from "lucide-react/dist/esm/icons/menu.mjs";
+import Plus from "lucide-react/dist/esm/icons/plus.mjs";
+import Search from "lucide-react/dist/esm/icons/search.mjs";
+import type { RefObject } from "react";
+
+import { Button } from "../../components/ui/Button";
+import { IconButton } from "../../components/ui/IconButton";
+import { StatusDot } from "../../components/ui/Badge";
+import type { ProjectTab } from "../../app/preferences";
+import type { Project, ProjectHealth } from "../../domain/types";
+
+export type { ProjectTab } from "../../app/preferences";
+
+const HEALTH_COPY: Record<
+  ProjectHealth,
+  { label: string; tone: "success" | "warning" | "danger" | "neutral" }
+> = {
+  ON_TRACK: { label: "По плану", tone: "success" },
+  AT_RISK: { label: "Есть риск", tone: "warning" },
+  OFF_TRACK: { label: "Вне плана", tone: "danger" },
+  PAUSED: { label: "На паузе", tone: "neutral" },
+  DONE: { label: "Завершено", tone: "success" },
+};
+
+interface ProjectHeaderProps {
+  canCreate: boolean;
+  onCreate: () => void;
+  onOpenSidebar: () => void;
+  onSearchChange: (value: string) => void;
+  onSearchFocus?: () => void;
+  onTabChange: (tab: ProjectTab) => void;
+  project: Project;
+  search: string;
+  searchInputRef?: RefObject<HTMLInputElement | null>;
+  tab: ProjectTab;
+}
+
+export function ProjectHeader({
+  canCreate,
+  onCreate,
+  onOpenSidebar,
+  onSearchChange,
+  onSearchFocus,
+  onTabChange,
+  project,
+  search,
+  searchInputRef,
+  tab,
+}: ProjectHeaderProps) {
+  const health = HEALTH_COPY[project.health];
+
+  return (
+    <div className="project-header-shell">
+      <header className="project-header">
+        <IconButton
+          className="project-header__menu"
+          label="Открыть меню"
+          onClick={onOpenSidebar}
+        >
+          <Menu size={20} />
+        </IconButton>
+
+        <div className="project-header__identity">
+          <h1>{project.name}</h1>
+          <span className="project-health">
+            <StatusDot tone={health.tone} size="sm" />
+            {health.label}
+          </span>
+        </div>
+
+        <label className="global-search">
+          <span className="sr-only">Поиск проектов и задач</span>
+          <Search size={17} strokeWidth={1.8} aria-hidden="true" />
+          <input
+            ref={searchInputRef}
+            name="project-search"
+            type="search"
+            value={search}
+            placeholder="Поиск проектов и задач…"
+            onChange={(event) => onSearchChange(event.target.value)}
+            onFocus={onSearchFocus}
+          />
+          <kbd>/</kbd>
+        </label>
+
+        <Button variant="primary" onClick={onCreate} disabled={!canCreate}>
+          <Plus size={16} strokeWidth={2} aria-hidden="true" />
+          Создать
+        </Button>
+      </header>
+
+      <nav className="project-tabs" aria-label="Представления проекта" role="tablist">
+        {(
+          [
+            ["BACKLOG", "Бэклог"],
+            ["BOARD", "Доска"],
+            ["LIST", "Список"],
+            ["TIMELINE", "План"],
+            ["WORKLOAD", "Ресурсы"],
+            ["OVERVIEW", "Обзор"],
+          ] as const
+        ).map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            role="tab"
+            aria-selected={tab === value}
+            data-active={tab === value}
+            onClick={() => onTabChange(value)}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+    </div>
+  );
+}

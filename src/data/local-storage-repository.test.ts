@@ -1,0 +1,262 @@
+import { describe, expect, it } from "vitest";
+import { createSeedState } from "./seed";
+import {
+  DEFAULT_STORAGE_KEY,
+  LocalStorageDomainRepository,
+  MemoryStorage,
+} from "./local-storage-repository";
+import type { StorageLike } from "./repository";
+
+const fixedDate = new Date("2026-07-11T09:00:00.000Z");
+
+class ThrowingStorage implements StorageLike {
+  readonly length = 0;
+  clear(): void {
+    throw new Error("blocked");
+  }
+  getItem(): string | null {
+    throw new Error("blocked");
+  }
+  key(): string | null {
+    return null;
+  }
+  removeItem(): void {
+    throw new Error("blocked");
+  }
+  setItem(): void {
+    throw new Error("blocked");
+  }
+}
+
+describe("LocalStorageDomainRepository", () => {
+  it("мигрирует persisted domain v1 в v2 до integrity check и сохраняет результат", () => {
+    const storage = new MemoryStorage();
+    const current = createSeedState(fixedDate);
+    const legacy = structuredClone(current) as unknown as {
+      schemaVersion: number;
+      users: Array<Record<string, unknown>>;
+      workItems: Array<Record<string, unknown>>;
+      worklogs?: unknown;
+      activeTimers?: unknown;
+      projects: Array<{ id: string; name: string }>;
+      comments: Array<{ id: string; body: string }>;
+    };
+    legacy.schemaVersion = 1;
+    delete legacy.worklogs;
+    delete legacy.activeTimers;
+    legacy.users.forEach((user) => delete user.capacityMinutesPerDay);
+    legacy.workItems.forEach((item) => {
+      delete item.startDate;
+      delete item.originalEstimateMinutes;
+      delete item.remainingEstimateMinutes;
+    });
+    const originalProject = structuredClone(legacy.projects[0]);
+    const originalComment = structuredClone(legacy.comments[0]);
+    storage.setItem(
+      DEFAULT_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        savedAt: "2026-07-10T08:00:00.000Z",
+        data: legacy,
+      }),
+    );
+
+    const repository = new LocalStorageDomainRepository({
+      storage,
+      now: () => fixedDate,
+    });
+    const result = repository.load();
+
+    expect(result.source).toBe("STORAGE");
+    expect(result.state.schemaVersion).toBe(2);
+    expect(result.state.worklogs).toEqual([]);
+    expect(result.state.activeTimers).toEqual([]);
+    expect(result.state.projects[0]).toMatchObject(originalProject);
+    expect(result.state.comments[0]).toMatchObject(originalComment);
+    const persisted = JSON.parse(storage.getItem(DEFAULT_STORAGE_KEY) ?? "{}") as {
+      data?: { schemaVersion?: number; worklogs?: unknown[]; activeTimers?: unknown[] };
+    };
+    expect(persisted.data).toMatchObject({
+      schemaVersion: 2,
+      worklogs: [],
+      activeTimers: [],
+    });
+  });
+
+  it("при previewImport принимает raw domain v1 без изменения существующих данных", () => {
+    const repository = new LocalStorageDomainRepository({
+      storage: new MemoryStorage(),
+      now: () => fixedDate,
+    });
+    const legacy = structuredClone(createSeedState(fixedDate)) as unknown as {
+      schemaVersion: number;
+      worklogs?: unknown;
+      activeTimers?: unknown;
+      projects: Array<{ name: string }>;
+    };
+    legacy.schemaVersion = 1;
+    delete legacy.worklogs;
+    delete legacy.activeTimers;
+    legacy.projects[0].name = "Проект из v1";
+
+    const preview = repository.previewImport(JSON.stringify(legacy));
+
+    expect(preview.source).toBe("RAW_STATE");
+    expect(preview.state.schemaVersion).toBe(2);
+    expect(preview.state.projects[0].name).toBe("Проект из v1");
+    expect(preview.state.worklogs).toEqual([]);
+  });
+
+  it("создает seed один раз и затем загружает сохраненное состояние", () => {
+    const storage = new MemoryStorage();
+    const repository = new LocalStorageDomainRepository({
+      storage,
+      now: () => fixedDate,
+    });
+    const first = repository.load();
+    expect(first.source).toBe("SEED");
+    expect(storage.getItem(DEFAULT_STORAGE_KEY)).not.toBeNull();
+
+    first.state.projects[0].name = "Измененное имя";
+    expect(repository.save(first.state).persisted).toBe(true);
+    const second = repository.load();
+    expect(second.source).toBe("STORAGE");
+    expect(second.state.projects[0].name).toBe("Измененное имя");
+  });
+
+  it("не отдает наружу ссылку на сохраненный объект", () => {
+    const repository = new LocalStorageDomainRepository({
+      storage: new MemoryStorage(),
+      now: () => fixedDate,
+    });
+    const first = repository.load();
+    first.state.projects[0].name = "Локальное изменение без save";
+    const second = repository.load();
+    expect(second.state.projects[0].name).not.toBe("Локальное изменение без save");
+  });
+
+  it("сохраняет поврежденный payload в backup и восстанавливает seed", () => {
+    const storage = new MemoryStorage();
+    storage.setItem(DEFAULT_STORAGE_KEY, "{not-valid-json");
+    const repository = new LocalStorageDomainRepository({
+      storage,
+      now: () => fixedDate,
+    });
+    const result = repository.load();
+    expect(result.source).toBe("RECOVERED");
+    expect(result.warning).toMatch(/повреждены/i);
+    expect(result.backupKey).toContain(":corrupt:");
+    expect(storage.getItem(result.backupKey ?? "")).toBe("{not-valid-json");
+    expect(result.recovery).toMatchObject({
+      backupKey: result.backupKey,
+      rawData: "{not-valid-json",
+    });
+    expect(result.state.projects.length).toBeGreaterThan(1);
+  });
+
+  it("безопасно отклоняет неподдерживаемую версию", () => {
+    const storage = new MemoryStorage();
+    storage.setItem(
+      DEFAULT_STORAGE_KEY,
+      JSON.stringify({ version: 99, data: createSeedState(fixedDate) }),
+    );
+    const repository = new LocalStorageDomainRepository({
+      storage,
+      now: () => fixedDate,
+    });
+    expect(repository.load().source).toBe("RECOVERED");
+  });
+
+  it("восстанавливает seed при семантически поврежденных связях", () => {
+    const storage = new MemoryStorage();
+    const state = createSeedState(fixedDate);
+    state.workItems[0].reporterId = "missing-user";
+    storage.setItem(
+      DEFAULT_STORAGE_KEY,
+      JSON.stringify({ version: 1, savedAt: fixedDate.toISOString(), data: state }),
+    );
+    const repository = new LocalStorageDomainRepository({
+      storage,
+      now: () => fixedDate,
+    });
+    const result = repository.load();
+    expect(result.source).toBe("RECOVERED");
+    expect(result.state.workItems[0].reporterId).not.toBe("missing-user");
+  });
+
+  it("переходит на memory fallback, если storage недоступен", () => {
+    const repository = new LocalStorageDomainRepository({
+      storage: new ThrowingStorage(),
+      now: () => fixedDate,
+    });
+    const result = repository.load();
+    expect(result.storageKind).toBe("MEMORY");
+    expect(result.warning).toMatch(/LocalStorage недоступен/i);
+  });
+
+  it("не сохраняет состояние, которое не прошло проверку целостности", () => {
+    const repository = new LocalStorageDomainRepository({
+      storage: new MemoryStorage(),
+      now: () => fixedDate,
+    });
+    const state = createSeedState(fixedDate);
+    state.currentUserId = "missing-user";
+    const result = repository.save(state);
+    expect(result.persisted).toBe(false);
+    expect(result.warning).toMatch(/не сохранено/i);
+  });
+
+  it("экспортирует состояние и показывает проверенное превью до импорта", () => {
+    const repository = new LocalStorageDomainRepository({
+      storage: new MemoryStorage(),
+      now: () => fixedDate,
+    });
+    const state = createSeedState(fixedDate);
+
+    const raw = repository.exportState(state);
+    const preview = repository.previewImport(raw);
+
+    expect(preview.source).toBe("ENVELOPE");
+    expect(preview.savedAt).toBe(fixedDate.toISOString());
+    expect(preview.summary).toEqual({
+      projects: state.projects.length,
+      workItems: state.workItems.length,
+      comments: state.comments.length,
+      activityEvents: state.activityEvents.length,
+    });
+    expect(preview.state).toEqual(state);
+  });
+
+  it("перед импортом сохраняет backup текущего состояния", () => {
+    const storage = new MemoryStorage();
+    const repository = new LocalStorageDomainRepository({
+      storage,
+      now: () => fixedDate,
+    });
+    const current = createSeedState(fixedDate);
+    const imported = createSeedState(fixedDate);
+    imported.projects[0].name = "Импортированный проект";
+
+    const result = repository.importState(repository.exportState(imported), current);
+
+    expect(storage.getItem(result.backupKey)).toContain(current.projects[0].name);
+    expect(repository.load().state.projects[0].name).toBe("Импортированный проект");
+  });
+
+  it("отклоняет формально корректное состояние без проектов", () => {
+    const repository = new LocalStorageDomainRepository({
+      storage: new MemoryStorage(),
+      now: () => fixedDate,
+    });
+    const state = createSeedState(fixedDate);
+    state.projects = [];
+    state.stages = [];
+    state.workItems = [];
+    state.comments = [];
+    state.activityEvents = [];
+
+    expect(() => repository.previewImport(JSON.stringify(state))).toThrow(
+      /отсутствуют проекты/i,
+    );
+  });
+});
