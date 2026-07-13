@@ -1,0 +1,7 @@
+# Inf Project
+
+Inf Project is a local-first project management pilot for projects, work items, workflows, planning, team workload, and safe local data export/import.
+
+The application is a client-side demo. It does not expose a public API, authentication service, or multi-user backend.
+
+- [Open Inf Project](/)

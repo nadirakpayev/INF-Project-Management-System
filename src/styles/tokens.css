@@ -1,0 +1,79 @@
+:root {
+  color-scheme: light;
+
+  /* Locked product palette */
+  --canvas: #ffffff;
+  --sidebar: #f4f5f7;
+  --board-band: #f7f8fa;
+  --surface: #ffffff;
+  --text: #172b4d;
+  --text-muted: #626f86;
+  --border: #dfe1e6;
+  --border-strong: #b7bec8;
+  --accent: #0c66e4;
+  --accent-soft: #e9f2ff;
+  --success: #0b8f71;
+  --warning: #e56910;
+  --danger: #ae2a19;
+
+  /* Supporting states derived from the locked palette */
+  --text-subtle: #8590a2;
+  --surface-hover: #f7f8fa;
+  --surface-pressed: #ebecf0;
+  --accent-hover: #0055cc;
+  --accent-pressed: #0c66e4;
+  --accent-contrast: #ffffff;
+  --success-soft: #dcfff1;
+  --warning-soft: #fff3eb;
+  --danger-soft: #ffebe6;
+  --danger-hover: #8c1f13;
+  --scrim: rgb(23 43 77 / 30%);
+
+  --font-sans: "Inter Variable", "Segoe UI", Arial, sans-serif;
+  --font-size-11: 0.6875rem;
+  --font-size-12: 0.75rem;
+  --font-size-13: 0.8125rem;
+  --font-size-14: 0.875rem;
+  --font-size-16: 1rem;
+  --font-size-18: 1.125rem;
+  --font-size-24: 1.5rem;
+  --font-weight-regular: 450;
+  --font-weight-medium: 550;
+  --font-weight-semibold: 650;
+  --font-weight-bold: 700;
+
+  --space-1: 0.25rem;
+  --space-1-5: 0.375rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+
+  --radius-control: 0.375rem;
+  --radius-card: 0.5rem;
+  --radius-dialog: 0.75rem;
+  --radius-round: 999px;
+
+  --control-height-sm: 2rem;
+  --control-height-md: 2.5rem;
+  --control-height-lg: 2.75rem;
+  --touch-target: 2.75rem;
+
+  --focus-width: 2px;
+  --focus-offset: 2px;
+  --shadow-dialog: 0 1.25rem 3.5rem rgb(23 43 77 / 18%);
+  --motion-fast: 140ms;
+  --motion-medium: 180ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  --z-dialog: 1000;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms;
+    --motion-medium: 0ms;
+  }
+}
