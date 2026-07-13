@@ -25,6 +25,7 @@
 - хостовый Nginx на порту 80 с allowlist частных офисных/VPN-диапазонов, контейнерный web только на `127.0.0.1:8080`;
 - повторяемые bootstrap/deploy/rollback/smoke-test scripts с автоматическим восстановлением предыдущего состояния;
 - disk preflight и контролируемая очистка устаревших images/worktrees без удаления PostgreSQL volume;
+- официальный `mirror.gcr.io` pull-through cache для устойчивой загрузки Docker Hub images из офисной сети;
 - импорт и сброс общих данных выключены (`ALLOW_SHARED_STATE_REPLACE=false`).
 
 ## Архитектурный компромисс пилота

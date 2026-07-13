@@ -45,7 +45,7 @@ sudo bash /tmp/bootstrap-ubuntu.sh
 exit
 ```
 
-Переподключение нужно, чтобы применилось членство в группе `docker`. Скрипт использует официальный Docker apt repository и устанавливает Docker Engine, Buildx, Compose plugin, Git, curl и Nginx.
+Переподключение нужно, чтобы применилось членство в группе `docker`. Скрипт использует официальный Docker apt repository, устанавливает Docker Engine, Buildx, Compose plugin, Git, curl и Nginx, а также добавляет `https://mirror.gcr.io` как pull-through cache Docker Hub. Существующий валидный `/etc/docker/daemon.json` объединяется с этой настройкой, а не перезаписывается.
 
 ## Первый deploy
 

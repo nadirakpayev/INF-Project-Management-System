@@ -40,7 +40,7 @@ if (( ${#conflicts[@]} > 0 )); then
 fi
 
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl git nginx openssl
+DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl git nginx openssl python3-minimal
 
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
@@ -63,7 +63,35 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y \
   docker-buildx-plugin \
   docker-compose-plugin
 
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+path = Path("/etc/docker/daemon.json")
+if path.exists():
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise SystemExit(f"Cannot safely update {path}: {error}")
+else:
+    config = {}
+
+mirrors = config.setdefault("registry-mirrors", [])
+if not isinstance(mirrors, list) or not all(isinstance(item, str) for item in mirrors):
+    raise SystemExit("Docker registry-mirrors must be a JSON string array.")
+mirror = "https://mirror.gcr.io"
+if mirror not in mirrors:
+    mirrors.insert(0, mirror)
+
+temporary = path.with_suffix(".json.tmp")
+temporary.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+os.chmod(temporary, 0o644)
+os.replace(temporary, path)
+PY
+
 systemctl enable --now docker nginx
+systemctl restart docker
 install -d -m 0750 -o "${deploy_user}" -g "${deploy_user}" /opt/inf-project
 install -d -m 0700 -o "${deploy_user}" -g "${deploy_user}" /opt/inf-project/shared
 install -d -m 0750 -o "${deploy_user}" -g "${deploy_user}" /opt/inf-project/releases
@@ -71,5 +99,6 @@ usermod -aG docker "${deploy_user}"
 
 docker version >/dev/null
 docker compose version >/dev/null
+docker info --format '{{json .RegistryConfig.Mirrors}}' | grep -q 'https://mirror.gcr.io/'
 
 echo "Bootstrap complete. Sign out and reconnect so Docker group membership takes effect."

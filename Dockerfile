@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1.7
-
 ARG NODE_IMAGE=node:22.23.1-alpine3.23
 
 FROM ${NODE_IMAGE} AS dependencies
