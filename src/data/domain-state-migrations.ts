@@ -1,4 +1,5 @@
 import { DOMAIN_SCHEMA_VERSION, type DomainState } from "../domain/types";
+import { isSupportedResourceBookingDateRange } from "../domain/resource-calendar";
 
 export interface DomainStateMigrationResult {
   state: DomainState;
@@ -46,6 +47,113 @@ function migrateV2ToV3(state: MutableState): MutableState {
   };
 }
 
+function migrateV3ToV4(state: MutableState): MutableState {
+  const workItems = Array.isArray(state.workItems)
+    ? state.workItems.filter(isRecord)
+    : [];
+  const projects = Array.isArray(state.projects)
+    ? state.projects.filter(isRecord)
+    : [];
+  const users = Array.isArray(state.users) ? state.users.filter(isRecord) : [];
+  const workspaceMembers = Array.isArray(state.workspaceMembers)
+    ? state.workspaceMembers.filter(isRecord)
+    : [];
+  const workflowStatuses = Array.isArray(state.workflowStatuses)
+    ? state.workflowStatuses.filter(isRecord)
+    : [];
+
+  const projectById = new Map(
+    projects
+      .filter((project) => typeof project.id === "string")
+      .map((project) => [project.id as string, project]),
+  );
+  const userById = new Map(
+    users
+      .filter((user) => typeof user.id === "string")
+      .map((user) => [user.id as string, user]),
+  );
+  const statusById = new Map(
+    workflowStatuses
+      .filter((status) => typeof status.id === "string")
+      .map((status) => [status.id as string, status]),
+  );
+
+  const resourceBookings = workItems.flatMap((workItem) => {
+    if (
+      typeof workItem.id !== "string" ||
+      typeof workItem.projectId !== "string" ||
+      typeof workItem.assigneeId !== "string" ||
+      typeof workItem.startDate !== "string" ||
+      typeof workItem.dueDate !== "string" ||
+      typeof workItem.statusId !== "string" ||
+      workItem.planningBucket !== "ACTIVE" ||
+      workItem.archivedAt !== undefined ||
+      !isSupportedResourceBookingDateRange(
+        workItem.startDate,
+        workItem.dueDate,
+      )
+    ) {
+      return [];
+    }
+    const project = projectById.get(workItem.projectId);
+    const user = userById.get(workItem.assigneeId);
+    const status = statusById.get(workItem.statusId);
+    if (
+      !project ||
+      typeof project.workspaceId !== "string" ||
+      project.archivedAt !== undefined ||
+      project.status === "ARCHIVED" ||
+      project.status === "COMPLETED" ||
+      !user ||
+      user.status !== "ACTIVE" ||
+      status?.category === "DONE" ||
+      !workspaceMembers.some(
+        (member) =>
+          member.workspaceId === project.workspaceId &&
+          member.userId === workItem.assigneeId &&
+          member.role !== "VIEWER",
+      )
+    ) {
+      return [];
+    }
+    const estimate =
+      workItem.remainingEstimateMinutes !== undefined
+        ? workItem.remainingEstimateMinutes
+        : workItem.originalEstimateMinutes;
+    if (!Number.isSafeInteger(estimate) || (estimate as number) <= 0) {
+      return [];
+    }
+    const timestamp =
+      typeof workItem.updatedAt === "string"
+        ? workItem.updatedAt
+        : typeof state.seededAt === "string"
+          ? state.seededAt
+          : "1970-01-01T00:00:00.000Z";
+    return [
+      {
+        id: `resource-booking-migrated-${workItem.id}`,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        workspaceId: project.workspaceId,
+        projectId: workItem.projectId,
+        userId: workItem.assigneeId,
+        workItemId: workItem.id,
+        startDate: workItem.startDate,
+        endDate: workItem.dueDate,
+        totalMinutes: estimate,
+        status: "CONFIRMED",
+      },
+    ];
+  });
+
+  return {
+    ...state,
+    schemaVersion: 4,
+    resourceBookings,
+    resourceAbsences: [],
+  };
+}
+
 /**
  * Applies every domain migration in order. The input is cloned, so callers may
  * safely retain an untouched snapshot for recovery or audit purposes.
@@ -68,6 +176,9 @@ export function migrateDomainState(candidate: unknown): DomainStateMigrationResu
         break;
       case 2:
         working = migrateV2ToV3(working);
+        break;
+      case 3:
+        working = migrateV3ToV4(working);
         break;
       default:
         throw new Error("Версия локальных данных не поддерживается.");

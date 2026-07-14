@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 import { Pool, type PoolClient, type PoolConfig } from "pg";
 
 import { assertDomainStateIntegrity } from "../src/domain/invariants";
@@ -314,27 +316,35 @@ export class PostgresSharedStateStore implements SharedStateStore {
 
       const nextState = request.apply(cloneState(current.state));
       assertDomainStateIntegrity(nextState);
-      const updated = await client.query<StateRow>(
-        `
-          update inf_shared_state
-          set
-            revision = revision + 1,
-            schema_version = $2,
-            state = $3::jsonb,
-            updated_at = clock_timestamp()
-          where id = $1
-          returning revision, schema_version, state, updated_at
-        `,
-        [PRIMARY_STATE_ID, nextState.schemaVersion, JSON.stringify(nextState)],
-      );
-      const updatedRow = updated.rows[0];
-      if (!updatedRow) {
-        throw new SharedStateStoreError(
-          "STORE_NOT_INITIALIZED",
-          "Primary shared state row disappeared during mutation.",
+      const persistedNextState = cloneState(nextState);
+      let nextSnapshot = current;
+      if (!isDeepStrictEqual(persistedNextState, current.state)) {
+        const updated = await client.query<StateRow>(
+          `
+            update inf_shared_state
+            set
+              revision = revision + 1,
+              schema_version = $2,
+              state = $3::jsonb,
+              updated_at = clock_timestamp()
+            where id = $1
+            returning revision, schema_version, state, updated_at
+          `,
+          [
+            PRIMARY_STATE_ID,
+            persistedNextState.schemaVersion,
+            JSON.stringify(persistedNextState),
+          ],
         );
+        const updatedRow = updated.rows[0];
+        if (!updatedRow) {
+          throw new SharedStateStoreError(
+            "STORE_NOT_INITIALIZED",
+            "Primary shared state row disappeared during mutation.",
+          );
+        }
+        nextSnapshot = snapshotFromStateRow(updatedRow);
       }
-      const nextSnapshot = snapshotFromStateRow(updatedRow);
 
       await client.query(
         `

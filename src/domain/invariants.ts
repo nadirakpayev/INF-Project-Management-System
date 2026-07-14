@@ -10,11 +10,17 @@ import {
 } from "./selectors";
 import { getWorkflowForType } from "./workflow";
 import { isSavedViewConfigurationWithinLimit } from "./saved-view-limits";
+import {
+  getInclusiveIsoDateSpanDays,
+  hasWorkingDayInDateRange,
+} from "./resource-calendar";
 import type {
   DomainState,
   EntityId,
   Project,
   ProjectStage,
+  ResourceAbsence,
+  ResourceBooking,
   SavedViewFilterField,
   SavedViewFilterOperator,
   SavedWorkItemView,
@@ -27,7 +33,15 @@ import {
   MAX_SAVED_VIEW_FILTER_VALUES,
   MAX_SAVED_VIEW_FILTER_VALUE_LENGTH,
   MAX_SAVED_VIEW_SORT_FIELDS,
+  MAX_RESOURCE_ABSENCES_PER_WORKSPACE,
+  MAX_RESOURCE_BOOKINGS_PER_WORKSPACE,
+  MAX_CAPACITY_MINUTES_PER_DAY,
+  MAX_RESOURCE_NOTES_LENGTH,
+  MAX_RESOURCE_BOOKING_SPAN_DAYS,
+  MAX_RESOURCE_TITLE_LENGTH,
   NOTIFICATION_KINDS,
+  RESOURCE_ABSENCE_KINDS,
+  RESOURCE_BOOKING_STATUSES,
   SAVED_VIEW_FILTER_FIELDS,
   SAVED_VIEW_FILTER_MATCHES,
   SAVED_VIEW_FILTER_OPERATORS,
@@ -37,8 +51,6 @@ import {
   USER_STATUSES,
   WORKSPACE_ROLES,
 } from "./types";
-
-export const MAX_CAPACITY_MINUTES_PER_DAY = 24 * 60;
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -112,7 +124,7 @@ export function assertNonNegativeInteger(
   value: number | undefined,
   fieldName: string,
 ): void {
-  if (value !== undefined && (!Number.isInteger(value) || value < 0)) {
+  if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
     throw new DomainError(
       "INVALID_INPUT",
       `Поле «${fieldName}» должно быть целым неотрицательным числом минут.`,
@@ -122,7 +134,7 @@ export function assertNonNegativeInteger(
 }
 
 export function assertPositiveInteger(value: number, fieldName: string): void {
-  if (!Number.isInteger(value) || value <= 0) {
+  if (!Number.isSafeInteger(value) || value <= 0) {
     throw new DomainError(
       "INVALID_INPUT",
       `Поле «${fieldName}» должно быть положительным целым числом минут.`,
@@ -193,6 +205,191 @@ export function assertUserValid(state: DomainState, user: User): void {
       );
     }
   }
+}
+
+function assertResourceEntityTimestamps(
+  entity: { id: EntityId; createdAt: string; updatedAt: string },
+  label: string,
+): void {
+  const createdAt = Date.parse(entity.createdAt);
+  const updatedAt = Date.parse(entity.updatedAt);
+  if (
+    Number.isNaN(createdAt) ||
+    Number.isNaN(updatedAt) ||
+    updatedAt < createdAt
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      `${label} содержит некорректные временные метки.`,
+      { entityId: entity.id },
+    );
+  }
+}
+
+function assertResourceMember(
+  state: DomainState,
+  workspaceId: EntityId,
+  userId: EntityId,
+  entityId: EntityId,
+): void {
+  if (
+    !state.users.some((user) => user.id === userId) ||
+    !state.workspaceMembers.some(
+      (member) =>
+        member.workspaceId === workspaceId && member.userId === userId,
+    )
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Ресурс ссылается на пользователя вне рабочей области.",
+      { entityId, workspaceId, userId },
+    );
+  }
+}
+
+function assertOptionalResourceText(
+  value: string | undefined,
+  maximumLength: number,
+  fieldName: string,
+  entityId: EntityId,
+): void {
+  if (
+    value !== undefined &&
+    (value !== value.trim() || !value || value.length > maximumLength)
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      `Поле «${fieldName}» ресурса имеет некорректный формат.`,
+      { entityId },
+    );
+  }
+}
+
+export function assertResourceBookingValid(
+  state: DomainState,
+  booking: ResourceBooking,
+): void {
+  assertResourceEntityTimestamps(booking, "Бронирование ресурса");
+  assertDateRange(booking.startDate, booking.endDate, "Бронирование ресурса");
+  const spanDays = getInclusiveIsoDateSpanDays(
+    booking.startDate,
+    booking.endDate,
+  );
+  if (spanDays !== undefined && spanDays > MAX_RESOURCE_BOOKING_SPAN_DAYS) {
+    throw new DomainError(
+      "INVALID_DATE_RANGE",
+      `Бронирование ресурса не может превышать ${MAX_RESOURCE_BOOKING_SPAN_DAYS} календарных дней.`,
+      { bookingId: booking.id, spanDays },
+    );
+  }
+  if (!hasWorkingDayInDateRange(booking.startDate, booking.endDate)) {
+    throw new DomainError(
+      "INVALID_DATE_RANGE",
+      "Бронирование ресурса должно включать хотя бы один рабочий день.",
+      { bookingId: booking.id },
+    );
+  }
+  assertPositiveInteger(booking.totalMinutes, "Объём бронирования");
+  if (!RESOURCE_BOOKING_STATUSES.includes(booking.status)) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Статус бронирования ресурса не поддерживается.",
+      { bookingId: booking.id, status: booking.status },
+    );
+  }
+  const project = state.projects.find(
+    (candidate) => candidate.id === booking.projectId,
+  );
+  if (!project || project.workspaceId !== booking.workspaceId) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Проект бронирования не принадлежит указанной рабочей области.",
+      { bookingId: booking.id, projectId: booking.projectId },
+    );
+  }
+  assertResourceMember(
+    state,
+    booking.workspaceId,
+    booking.userId,
+    booking.id,
+  );
+  assertOptionalResourceText(
+    booking.title,
+    MAX_RESOURCE_TITLE_LENGTH,
+    "Название",
+    booking.id,
+  );
+  assertOptionalResourceText(
+    booking.notes,
+    MAX_RESOURCE_NOTES_LENGTH,
+    "Примечание",
+    booking.id,
+  );
+  if (booking.workItemId) {
+    const workItem = state.workItems.find(
+      (candidate) => candidate.id === booking.workItemId,
+    );
+    if (!workItem || workItem.projectId !== booking.projectId) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Связанная задача не принадлежит проекту бронирования.",
+        { bookingId: booking.id, workItemId: booking.workItemId },
+      );
+    }
+  } else if (!booking.title) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Для бронирования без задачи требуется название.",
+      { bookingId: booking.id },
+    );
+  }
+}
+
+export function assertResourceAbsenceValid(
+  state: DomainState,
+  absence: ResourceAbsence,
+): void {
+  assertResourceEntityTimestamps(absence, "Отсутствие ресурса");
+  assertDateRange(absence.startDate, absence.endDate, "Отсутствие ресурса");
+  if (!RESOURCE_ABSENCE_KINDS.includes(absence.kind)) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Тип отсутствия ресурса не поддерживается.",
+      { absenceId: absence.id, kind: absence.kind },
+    );
+  }
+  if (!state.workspaces.some((workspace) => workspace.id === absence.workspaceId)) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Рабочая область отсутствия ресурса не найдена.",
+      { absenceId: absence.id, workspaceId: absence.workspaceId },
+    );
+  }
+  assertResourceMember(
+    state,
+    absence.workspaceId,
+    absence.userId,
+    absence.id,
+  );
+  if (absence.unavailableMinutesPerDay !== undefined) {
+    assertPositiveInteger(
+      absence.unavailableMinutesPerDay,
+      "Недоступность в день",
+    );
+    if (absence.unavailableMinutesPerDay > MAX_CAPACITY_MINUTES_PER_DAY) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        `Недоступность в день не может превышать ${MAX_CAPACITY_MINUTES_PER_DAY} минут.`,
+        { absenceId: absence.id },
+      );
+    }
+  }
+  assertOptionalResourceText(
+    absence.notes,
+    MAX_RESOURCE_NOTES_LENGTH,
+    "Примечание",
+    absence.id,
+  );
 }
 
 export function assertProjectValid(
@@ -809,6 +1006,12 @@ export function assertDomainStateIntegrity(state: DomainState): void {
       "Коллекции сохранённых видов имеют некорректный формат.",
     );
   }
+  if (!Array.isArray(state.resourceBookings) || !Array.isArray(state.resourceAbsences)) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Коллекции планирования ресурсов имеют некорректный формат.",
+    );
+  }
   const notifications = state.notifications ?? [];
 
   const collections: Array<{ name: string; ids: EntityId[] }> = [
@@ -856,6 +1059,14 @@ export function assertDomainStateIntegrity(state: DomainState): void {
     {
       name: "savedViewFavorites",
       ids: state.savedViewFavorites.map((item) => item.id),
+    },
+    {
+      name: "resourceBookings",
+      ids: state.resourceBookings.map((item) => item.id),
+    },
+    {
+      name: "resourceAbsences",
+      ids: state.resourceAbsences.map((item) => item.id),
     },
   ];
   for (const collection of collections) {
@@ -922,6 +1133,26 @@ export function assertDomainStateIntegrity(state: DomainState): void {
         "CORRUPTED_STATE",
         "В рабочей области должен оставаться хотя бы один активный администратор.",
         { workspaceId: workspace.id },
+      );
+    }
+    const bookingCount = state.resourceBookings.filter(
+      (booking) => booking.workspaceId === workspace.id,
+    ).length;
+    const absenceCount = state.resourceAbsences.filter(
+      (absence) => absence.workspaceId === workspace.id,
+    ).length;
+    if (bookingCount > MAX_RESOURCE_BOOKINGS_PER_WORKSPACE) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Превышен лимит бронирований ресурсов рабочей области.",
+        { workspaceId: workspace.id, bookingCount },
+      );
+    }
+    if (absenceCount > MAX_RESOURCE_ABSENCES_PER_WORKSPACE) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Превышен лимит отсутствий ресурсов рабочей области.",
+        { workspaceId: workspace.id, absenceCount },
       );
     }
   }
@@ -1010,6 +1241,12 @@ export function assertDomainStateIntegrity(state: DomainState): void {
   }
   for (const item of state.workItems) {
     assertWorkItemPlacementValid(state, item);
+  }
+  for (const booking of state.resourceBookings) {
+    assertResourceBookingValid(state, booking);
+  }
+  for (const absence of state.resourceAbsences) {
+    assertResourceAbsenceValid(state, absence);
   }
   for (const comment of state.comments) {
     getWorkItemOrThrow(state, comment.workItemId);

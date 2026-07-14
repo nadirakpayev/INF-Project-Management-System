@@ -6,6 +6,8 @@ import {
   assertNonNegativeInteger,
   assertPositiveInteger,
   assertProjectValid,
+  assertResourceAbsenceValid,
+  assertResourceBookingValid,
   assertStageValid,
   assertUserValid,
   assertWorkItemPlacementValid,
@@ -17,6 +19,8 @@ import {
   getEffectiveStageId,
   getActiveTimerForUser,
   getProjectOrThrow,
+  getResourceAbsenceOrThrow,
+  getResourceBookingOrThrow,
   getStageOrThrow,
   getWorkItemChildren,
   getWorkItemDescendants,
@@ -33,6 +37,8 @@ import {
 import {
   USER_STATUSES,
   WORKSPACE_ROLES,
+  MAX_RESOURCE_ABSENCES_PER_WORKSPACE,
+  MAX_RESOURCE_BOOKINGS_PER_WORKSPACE,
   type ActivityEntityType,
   type ActivityEvent,
   type ActivityEventType,
@@ -47,6 +53,10 @@ import {
   type ProjectHealth,
   type ProjectStage,
   type ProjectStatus,
+  type ResourceAbsence,
+  type ResourceAbsenceKind,
+  type ResourceBookingStatus,
+  type ResourceBooking,
   type SavedViewVisibility,
   type SavedWorkItemView,
   type SavedWorkItemViewLocation,
@@ -225,6 +235,52 @@ export interface UpdateUserInput {
   capacityMinutesPerDay?: number | null;
 }
 
+export interface CreateResourceBookingInput {
+  id?: EntityId;
+  workspaceId: EntityId;
+  projectId: EntityId;
+  userId: EntityId;
+  workItemId?: EntityId;
+  title?: string;
+  startDate: string;
+  endDate: string;
+  totalMinutes: number;
+  status?: ResourceBookingStatus;
+  notes?: string;
+}
+
+export interface UpdateResourceBookingInput {
+  projectId?: EntityId;
+  userId?: EntityId;
+  workItemId?: EntityId | null;
+  title?: string | null;
+  startDate?: string;
+  endDate?: string;
+  totalMinutes?: number;
+  status?: ResourceBookingStatus;
+  notes?: string | null;
+}
+
+export interface CreateResourceAbsenceInput {
+  id?: EntityId;
+  workspaceId: EntityId;
+  userId: EntityId;
+  kind: ResourceAbsenceKind;
+  startDate: string;
+  endDate: string;
+  unavailableMinutesPerDay?: number;
+  notes?: string;
+}
+
+export interface UpdateResourceAbsenceInput {
+  userId?: EntityId;
+  kind?: ResourceAbsenceKind;
+  startDate?: string;
+  endDate?: string;
+  unavailableMinutesPerDay?: number | null;
+  notes?: string | null;
+}
+
 export type DomainCommand =
   | { type: "SET_CURRENT_USER"; userId: EntityId }
   | { type: "ADD_WORKSPACE_USER"; actorId: EntityId; input: AddWorkspaceUserInput }
@@ -366,6 +422,38 @@ export type DomainCommand =
       actorId: EntityId;
       viewId: EntityId;
       favorite: boolean;
+    }
+  | {
+      type: "CREATE_RESOURCE_BOOKING";
+      actorId: EntityId;
+      input: CreateResourceBookingInput;
+    }
+  | {
+      type: "UPDATE_RESOURCE_BOOKING";
+      actorId: EntityId;
+      bookingId: EntityId;
+      input: UpdateResourceBookingInput;
+    }
+  | {
+      type: "DELETE_RESOURCE_BOOKING";
+      actorId: EntityId;
+      bookingId: EntityId;
+    }
+  | {
+      type: "CREATE_RESOURCE_ABSENCE";
+      actorId: EntityId;
+      input: CreateResourceAbsenceInput;
+    }
+  | {
+      type: "UPDATE_RESOURCE_ABSENCE";
+      actorId: EntityId;
+      absenceId: EntityId;
+      input: UpdateResourceAbsenceInput;
+    }
+  | {
+      type: "DELETE_RESOURCE_ABSENCE";
+      actorId: EntityId;
+      absenceId: EntityId;
     };
 
 interface ResolvedContext {
@@ -408,6 +496,17 @@ function assertProjectMutable(project: Project): void {
     throw new DomainError(
       "INVALID_INPUT",
       "Архивный проект доступен только для просмотра.",
+      { projectId: project.id },
+    );
+  }
+}
+
+function assertProjectAcceptsResourceChanges(project: Project): void {
+  assertProjectMutable(project);
+  if (project.status === "COMPLETED") {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Завершённый проект доступен только для просмотра плана ресурсов.",
       { projectId: project.id },
     );
   }
@@ -1775,6 +1874,21 @@ function moveWorkItem(
 
   const descendants = getWorkItemDescendants(state, current.id);
   const movedItems = [current, ...descendants];
+  const movedItemIds = new Set(movedItems.map((item) => item.id));
+  if (
+    state.resourceBookings.some(
+      (booking) => booking.workItemId && movedItemIds.has(booking.workItemId),
+    )
+  ) {
+    assertPermission(
+      state,
+      actorId,
+      "MANAGE_RESOURCES",
+      sourceProject.workspaceId,
+    );
+    assertProjectAcceptsResourceChanges(sourceProject);
+    assertProjectAcceptsResourceChanges(targetProject);
+  }
   const sourceNextSequence = getNextWorkItemSequence(state, sourceProject);
   const targetSequenceStart = getNextWorkItemSequence(state, targetProject);
   const timestamp = context.now();
@@ -1839,13 +1953,49 @@ function moveWorkItem(
     workItems: state.workItems.map(
       (item) => movedById.get(item.id) ?? item,
     ),
+    resourceBookings: state.resourceBookings.map((booking) =>
+      booking.workItemId && movedById.has(booking.workItemId)
+        ? {
+            ...booking,
+            workspaceId: targetProject.workspaceId,
+            projectId: targetProject.id,
+            updatedAt: timestamp,
+          }
+        : booking,
+    ),
   };
   for (const item of movedById.values()) {
     assertWorkItemPlacementValid(candidateState, item);
   }
+  const movedBookingIds = new Set(
+    state.resourceBookings
+      .filter(
+        (booking) => booking.workItemId && movedById.has(booking.workItemId),
+      )
+      .map((booking) => booking.id),
+  );
+  for (const booking of candidateState.resourceBookings) {
+    if (movedBookingIds.has(booking.id)) {
+      assertResourceBookingValid(candidateState, booking);
+    }
+  }
 
   const movedRoot = movedById.get(current.id)!;
-  return addActivity(candidateState, context, {
+  let movedState = candidateState;
+  for (const bookingId of movedBookingIds) {
+    const before = getResourceBookingOrThrow(state, bookingId);
+    const after = getResourceBookingOrThrow(candidateState, bookingId);
+    movedState = addActivity(movedState, context, {
+      entityType: "RESOURCE_BOOKING",
+      entityId: bookingId,
+      actorId,
+      eventType: "RESOURCE_BOOKING_UPDATED",
+      before: { projectId: before.projectId, workItemId: before.workItemId },
+      after: { projectId: after.projectId, workItemId: after.workItemId },
+      metadata: { reason: "WORK_ITEM_MOVED" },
+    });
+  }
+  return addActivity(movedState, context, {
     entityType: "WORK_ITEM",
     entityId: current.id,
     actorId,
@@ -2605,6 +2755,443 @@ function markAllNotificationsRead(
   };
 }
 
+function assertSchedulableResourceMember(
+  state: DomainState,
+  workspaceId: EntityId,
+  userId: EntityId,
+): void {
+  const membership = state.workspaceMembers.find(
+    (member) =>
+      member.workspaceId === workspaceId && member.userId === userId,
+  );
+  if (
+    !isActiveWorkspaceMember(state, userId, workspaceId) ||
+    membership?.role === "VIEWER"
+  ) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Ресурс должен быть активным участником рабочей области с правом на работу по задачам.",
+      { workspaceId, userId },
+    );
+  }
+}
+
+function assertResourceBookingLimit(
+  state: DomainState,
+  workspaceId: EntityId,
+): void {
+  if (
+    state.resourceBookings.filter(
+      (booking) => booking.workspaceId === workspaceId,
+    ).length >= MAX_RESOURCE_BOOKINGS_PER_WORKSPACE
+  ) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Достигнут лимит бронирований ресурсов рабочей области.",
+      { workspaceId, limit: MAX_RESOURCE_BOOKINGS_PER_WORKSPACE },
+    );
+  }
+}
+
+function assertResourceAbsenceLimit(
+  state: DomainState,
+  workspaceId: EntityId,
+): void {
+  if (
+    state.resourceAbsences.filter(
+      (absence) => absence.workspaceId === workspaceId,
+    ).length >= MAX_RESOURCE_ABSENCES_PER_WORKSPACE
+  ) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Достигнут лимит отсутствий ресурсов рабочей области.",
+      { workspaceId, limit: MAX_RESOURCE_ABSENCES_PER_WORKSPACE },
+    );
+  }
+}
+
+function assertResourceCommandCandidate(action: () => void): void {
+  try {
+    action();
+  } catch (error) {
+    if (error instanceof DomainError && error.code === "CORRUPTED_STATE") {
+      throw new DomainError("INVALID_INPUT", error.message, error.details);
+    }
+    throw error;
+  }
+}
+
+function createResourceBooking(
+  state: DomainState,
+  actorId: EntityId,
+  input: CreateResourceBookingInput,
+  context: ResolvedContext,
+): DomainState {
+  assertPermission(state, actorId, "MANAGE_RESOURCES", input.workspaceId);
+  assertWorkspaceExists(state, input.workspaceId);
+  const project = getProjectOrThrow(state, input.projectId);
+  if (project.workspaceId !== input.workspaceId) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Проект бронирования должен принадлежать выбранной рабочей области.",
+      { workspaceId: input.workspaceId, projectId: input.projectId },
+    );
+  }
+  assertProjectAcceptsResourceChanges(project);
+  assertSchedulableResourceMember(state, input.workspaceId, input.userId);
+  assertResourceBookingLimit(state, input.workspaceId);
+
+  const timestamp = context.now();
+  const booking: ResourceBooking = {
+    id: input.id ?? context.createId("resource-booking"),
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    workspaceId: input.workspaceId,
+    projectId: input.projectId,
+    userId: input.userId,
+    workItemId: input.workItemId,
+    title: compactOptionalText(input.title),
+    startDate: input.startDate,
+    endDate: input.endDate,
+    totalMinutes: input.totalMinutes,
+    status: input.status ?? "CONFIRMED",
+    notes: compactOptionalText(input.notes),
+  };
+  if (state.resourceBookings.some((candidate) => candidate.id === booking.id)) {
+    throw new DomainError(
+      "DUPLICATE_KEY",
+      "Бронирование ресурса с таким идентификатором уже существует.",
+      { bookingId: booking.id },
+    );
+  }
+  const candidateState: DomainState = {
+    ...state,
+    resourceBookings: [...state.resourceBookings, booking],
+  };
+  assertResourceCommandCandidate(() =>
+    assertResourceBookingValid(candidateState, booking),
+  );
+  return addActivity(candidateState, context, {
+    entityType: "RESOURCE_BOOKING",
+    entityId: booking.id,
+    actorId,
+    eventType: "RESOURCE_BOOKING_CREATED",
+    after: {
+      workspaceId: booking.workspaceId,
+      projectId: booking.projectId,
+      userId: booking.userId,
+      workItemId: booking.workItemId,
+      title: booking.title,
+      startDate: booking.startDate,
+      endDate: booking.endDate,
+      totalMinutes: booking.totalMinutes,
+      status: booking.status,
+    },
+  });
+}
+
+function updateResourceBooking(
+  state: DomainState,
+  actorId: EntityId,
+  bookingId: EntityId,
+  input: UpdateResourceBookingInput,
+  context: ResolvedContext,
+): DomainState {
+  const current = getResourceBookingOrThrow(state, bookingId);
+  assertPermission(state, actorId, "MANAGE_RESOURCES", current.workspaceId);
+  assertProjectAcceptsResourceChanges(
+    getProjectOrThrow(state, current.projectId),
+  );
+  const candidate: ResourceBooking = { ...current };
+  if (input.projectId !== undefined) candidate.projectId = input.projectId;
+  if (input.userId !== undefined) candidate.userId = input.userId;
+  if ("workItemId" in input) {
+    if (input.workItemId === null) delete candidate.workItemId;
+    else candidate.workItemId = input.workItemId;
+  }
+  if ("title" in input) {
+    const title = compactOptionalText(input.title);
+    if (title === undefined) delete candidate.title;
+    else candidate.title = title;
+  }
+  if (input.startDate !== undefined) candidate.startDate = input.startDate;
+  if (input.endDate !== undefined) candidate.endDate = input.endDate;
+  if (input.totalMinutes !== undefined) candidate.totalMinutes = input.totalMinutes;
+  if (input.status !== undefined) candidate.status = input.status;
+  if ("notes" in input) {
+    const notes = compactOptionalText(input.notes);
+    if (notes === undefined) delete candidate.notes;
+    else candidate.notes = notes;
+  }
+
+  const changed =
+    candidate.projectId !== current.projectId ||
+    candidate.userId !== current.userId ||
+    candidate.workItemId !== current.workItemId ||
+    candidate.title !== current.title ||
+    candidate.startDate !== current.startDate ||
+    candidate.endDate !== current.endDate ||
+    candidate.totalMinutes !== current.totalMinutes ||
+    candidate.status !== current.status ||
+    candidate.notes !== current.notes;
+  if (!changed) return state;
+
+  const project = getProjectOrThrow(state, candidate.projectId);
+  if (project.workspaceId !== current.workspaceId) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Бронирование нельзя перенести в другую рабочую область.",
+      { bookingId, projectId: project.id },
+    );
+  }
+  assertProjectAcceptsResourceChanges(project);
+  if (candidate.userId !== current.userId) {
+    assertSchedulableResourceMember(
+      state,
+      current.workspaceId,
+      candidate.userId,
+    );
+  }
+  candidate.updatedAt = context.now();
+  const candidateState: DomainState = {
+    ...state,
+    resourceBookings: state.resourceBookings.map((booking) =>
+      booking.id === bookingId ? candidate : booking,
+    ),
+  };
+  assertResourceCommandCandidate(() =>
+    assertResourceBookingValid(candidateState, candidate),
+  );
+  return addActivity(candidateState, context, {
+    entityType: "RESOURCE_BOOKING",
+    entityId: bookingId,
+    actorId,
+    eventType: "RESOURCE_BOOKING_UPDATED",
+    before: {
+      projectId: current.projectId,
+      userId: current.userId,
+      workItemId: current.workItemId,
+      title: current.title,
+      startDate: current.startDate,
+      endDate: current.endDate,
+      totalMinutes: current.totalMinutes,
+      status: current.status,
+      notes: current.notes,
+    },
+    after: {
+      projectId: candidate.projectId,
+      userId: candidate.userId,
+      workItemId: candidate.workItemId,
+      title: candidate.title,
+      startDate: candidate.startDate,
+      endDate: candidate.endDate,
+      totalMinutes: candidate.totalMinutes,
+      status: candidate.status,
+      notes: candidate.notes,
+    },
+  });
+}
+
+function deleteResourceBooking(
+  state: DomainState,
+  actorId: EntityId,
+  bookingId: EntityId,
+  context: ResolvedContext,
+): DomainState {
+  const booking = getResourceBookingOrThrow(state, bookingId);
+  assertPermission(state, actorId, "MANAGE_RESOURCES", booking.workspaceId);
+  assertProjectAcceptsResourceChanges(
+    getProjectOrThrow(state, booking.projectId),
+  );
+  return addActivity(
+    {
+      ...state,
+      resourceBookings: state.resourceBookings.filter(
+        (candidate) => candidate.id !== bookingId,
+      ),
+    },
+    context,
+    {
+      entityType: "RESOURCE_BOOKING",
+      entityId: bookingId,
+      actorId,
+      eventType: "RESOURCE_BOOKING_DELETED",
+      before: {
+        projectId: booking.projectId,
+        userId: booking.userId,
+        workItemId: booking.workItemId,
+        title: booking.title,
+        startDate: booking.startDate,
+        endDate: booking.endDate,
+        totalMinutes: booking.totalMinutes,
+        status: booking.status,
+      },
+    },
+  );
+}
+
+function createResourceAbsence(
+  state: DomainState,
+  actorId: EntityId,
+  input: CreateResourceAbsenceInput,
+  context: ResolvedContext,
+): DomainState {
+  assertPermission(state, actorId, "MANAGE_RESOURCES", input.workspaceId);
+  assertWorkspaceExists(state, input.workspaceId);
+  assertSchedulableResourceMember(state, input.workspaceId, input.userId);
+  assertResourceAbsenceLimit(state, input.workspaceId);
+  const timestamp = context.now();
+  const absence: ResourceAbsence = {
+    id: input.id ?? context.createId("resource-absence"),
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    workspaceId: input.workspaceId,
+    userId: input.userId,
+    kind: input.kind,
+    startDate: input.startDate,
+    endDate: input.endDate,
+    unavailableMinutesPerDay: input.unavailableMinutesPerDay,
+    notes: compactOptionalText(input.notes),
+  };
+  if (state.resourceAbsences.some((candidate) => candidate.id === absence.id)) {
+    throw new DomainError(
+      "DUPLICATE_KEY",
+      "Отсутствие ресурса с таким идентификатором уже существует.",
+      { absenceId: absence.id },
+    );
+  }
+  const candidateState: DomainState = {
+    ...state,
+    resourceAbsences: [...state.resourceAbsences, absence],
+  };
+  assertResourceCommandCandidate(() =>
+    assertResourceAbsenceValid(candidateState, absence),
+  );
+  return addActivity(candidateState, context, {
+    entityType: "RESOURCE_ABSENCE",
+    entityId: absence.id,
+    actorId,
+    eventType: "RESOURCE_ABSENCE_CREATED",
+    after: {
+      workspaceId: absence.workspaceId,
+      userId: absence.userId,
+      kind: absence.kind,
+      startDate: absence.startDate,
+      endDate: absence.endDate,
+      unavailableMinutesPerDay: absence.unavailableMinutesPerDay,
+    },
+  });
+}
+
+function updateResourceAbsence(
+  state: DomainState,
+  actorId: EntityId,
+  absenceId: EntityId,
+  input: UpdateResourceAbsenceInput,
+  context: ResolvedContext,
+): DomainState {
+  const current = getResourceAbsenceOrThrow(state, absenceId);
+  assertPermission(state, actorId, "MANAGE_RESOURCES", current.workspaceId);
+  const candidate: ResourceAbsence = { ...current };
+  if (input.userId !== undefined) candidate.userId = input.userId;
+  if (input.kind !== undefined) candidate.kind = input.kind;
+  if (input.startDate !== undefined) candidate.startDate = input.startDate;
+  if (input.endDate !== undefined) candidate.endDate = input.endDate;
+  if ("unavailableMinutesPerDay" in input) {
+    if (input.unavailableMinutesPerDay === null) {
+      delete candidate.unavailableMinutesPerDay;
+    } else {
+      candidate.unavailableMinutesPerDay = input.unavailableMinutesPerDay;
+    }
+  }
+  if ("notes" in input) {
+    const notes = compactOptionalText(input.notes);
+    if (notes === undefined) delete candidate.notes;
+    else candidate.notes = notes;
+  }
+
+  const changed =
+    candidate.userId !== current.userId ||
+    candidate.kind !== current.kind ||
+    candidate.startDate !== current.startDate ||
+    candidate.endDate !== current.endDate ||
+    candidate.unavailableMinutesPerDay !== current.unavailableMinutesPerDay ||
+    candidate.notes !== current.notes;
+  if (!changed) return state;
+
+  if (candidate.userId !== current.userId) {
+    assertSchedulableResourceMember(
+      state,
+      current.workspaceId,
+      candidate.userId,
+    );
+  }
+  candidate.updatedAt = context.now();
+  const candidateState: DomainState = {
+    ...state,
+    resourceAbsences: state.resourceAbsences.map((absence) =>
+      absence.id === absenceId ? candidate : absence,
+    ),
+  };
+  assertResourceCommandCandidate(() =>
+    assertResourceAbsenceValid(candidateState, candidate),
+  );
+  return addActivity(candidateState, context, {
+    entityType: "RESOURCE_ABSENCE",
+    entityId: absenceId,
+    actorId,
+    eventType: "RESOURCE_ABSENCE_UPDATED",
+    before: {
+      userId: current.userId,
+      kind: current.kind,
+      startDate: current.startDate,
+      endDate: current.endDate,
+      unavailableMinutesPerDay: current.unavailableMinutesPerDay,
+      notes: current.notes,
+    },
+    after: {
+      userId: candidate.userId,
+      kind: candidate.kind,
+      startDate: candidate.startDate,
+      endDate: candidate.endDate,
+      unavailableMinutesPerDay: candidate.unavailableMinutesPerDay,
+      notes: candidate.notes,
+    },
+  });
+}
+
+function deleteResourceAbsence(
+  state: DomainState,
+  actorId: EntityId,
+  absenceId: EntityId,
+  context: ResolvedContext,
+): DomainState {
+  const absence = getResourceAbsenceOrThrow(state, absenceId);
+  assertPermission(state, actorId, "MANAGE_RESOURCES", absence.workspaceId);
+  return addActivity(
+    {
+      ...state,
+      resourceAbsences: state.resourceAbsences.filter(
+        (candidate) => candidate.id !== absenceId,
+      ),
+    },
+    context,
+    {
+      entityType: "RESOURCE_ABSENCE",
+      entityId: absenceId,
+      actorId,
+      eventType: "RESOURCE_ABSENCE_DELETED",
+      before: {
+        userId: absence.userId,
+        kind: absence.kind,
+        startDate: absence.startDate,
+        endDate: absence.endDate,
+        unavailableMinutesPerDay: absence.unavailableMinutesPerDay,
+      },
+    },
+  );
+}
+
 function cloneSavedViewConfig<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
@@ -3046,6 +3633,56 @@ export function applyDomainCommand(
         command.actorId,
         command.viewId,
         command.favorite,
+        context,
+      );
+      break;
+    case "CREATE_RESOURCE_BOOKING":
+      nextState = createResourceBooking(
+        state,
+        command.actorId,
+        command.input,
+        context,
+      );
+      break;
+    case "UPDATE_RESOURCE_BOOKING":
+      nextState = updateResourceBooking(
+        state,
+        command.actorId,
+        command.bookingId,
+        command.input,
+        context,
+      );
+      break;
+    case "DELETE_RESOURCE_BOOKING":
+      nextState = deleteResourceBooking(
+        state,
+        command.actorId,
+        command.bookingId,
+        context,
+      );
+      break;
+    case "CREATE_RESOURCE_ABSENCE":
+      nextState = createResourceAbsence(
+        state,
+        command.actorId,
+        command.input,
+        context,
+      );
+      break;
+    case "UPDATE_RESOURCE_ABSENCE":
+      nextState = updateResourceAbsence(
+        state,
+        command.actorId,
+        command.absenceId,
+        command.input,
+        context,
+      );
+      break;
+    case "DELETE_RESOURCE_ABSENCE":
+      nextState = deleteResourceAbsence(
+        state,
+        command.actorId,
+        command.absenceId,
         context,
       );
       break;

@@ -194,6 +194,6 @@ describe("SettingsView", () => {
 
     await user.click(screen.getByRole("button", { name: "Данные" }));
     expect(screen.getByRole("heading", { name: "Данные" })).toBeInTheDocument();
-    expect(screen.getByText("Schema v3")).toBeInTheDocument();
+    expect(screen.getByText("Schema v4")).toBeInTheDocument();
   });
 });

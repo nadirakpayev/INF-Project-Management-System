@@ -20,10 +20,14 @@ import type { VisualSelectOption } from "../components/ui/VisualSelect";
 import { SEED_IDS } from "../data/seed";
 import type {
   BulkUpdateWorkItemsInput,
+  CreateResourceAbsenceInput,
+  CreateResourceBookingInput,
   CreateProjectInput,
   DomainCommand,
   MoveWorkItemInput,
   UpdateProjectInput,
+  UpdateResourceAbsenceInput,
+  UpdateResourceBookingInput,
   UpdateWorkItemInput,
 } from "../domain/commands";
 import { can, getWorkspaceRole } from "../domain/permissions";
@@ -547,7 +551,12 @@ export function App() {
   const canManageProjects = can(currentRole, "MANAGE_PROJECTS");
   const canManageStages = can(currentRole, "MANAGE_STAGES");
   const canManageWorkspace = can(currentRole, "MANAGE_WORKSPACE");
+  const canManageResources = can(currentRole, "MANAGE_RESOURCES");
   const selectedProjectIsMutable = !selectedProject.archivedAt;
+  const selectedProjectResourcePlanIsMutable =
+    selectedProjectIsMutable &&
+    selectedProject.status !== "ARCHIVED" &&
+    selectedProject.status !== "COMPLETED";
   const canCreateInProject = canCreate && selectedProjectIsMutable;
   const canEditInProject = canEdit && selectedProjectIsMutable;
   const canManageProject = canManageProjects && selectedProjectIsMutable;
@@ -1866,42 +1875,57 @@ export function App() {
     );
   }
 
-  function scheduleWorkItem(
-    workItemId: EntityId,
-    assigneeId: EntityId,
-    startDate: string,
-    dueDate: string,
-  ) {
-    const item = state.workItems.find((candidate) => candidate.id === workItemId);
-    if (!item) return;
-    if (
-      item.planningBucket === "ACTIVE" &&
-      item.assigneeId === assigneeId &&
-      item.startDate === startDate &&
-      item.dueDate === dueDate
-    ) {
-      return;
-    }
-    const commands: DomainCommand[] = [
+  const createResourceBooking = (input: CreateResourceBookingInput) =>
+    execute(
+      { type: "CREATE_RESOURCE_BOOKING", actorId: currentUser.id, input },
+      "Бронирование добавлено.",
+    );
+
+  const updateResourceBooking = (
+    bookingId: EntityId,
+    input: UpdateResourceBookingInput,
+  ) =>
+    execute(
       {
-        type: "SCHEDULE_WORK_ITEM",
+        type: "UPDATE_RESOURCE_BOOKING",
         actorId: currentUser.id,
-        workItemId,
-        assigneeId,
-        startDate,
-        dueDate,
+        bookingId,
+        input,
       },
-    ];
-    if (item.planningBucket === "BACKLOG") {
-      commands.push({
-        type: "SET_PLANNING_BUCKET",
+      "Бронирование обновлено.",
+    );
+
+  const deleteResourceBooking = (bookingId: EntityId) =>
+    execute(
+      { type: "DELETE_RESOURCE_BOOKING", actorId: currentUser.id, bookingId },
+      "Бронирование удалено.",
+    );
+
+  const createResourceAbsence = (input: CreateResourceAbsenceInput) =>
+    execute(
+      { type: "CREATE_RESOURCE_ABSENCE", actorId: currentUser.id, input },
+      "Отсутствие добавлено.",
+    );
+
+  const updateResourceAbsence = (
+    absenceId: EntityId,
+    input: UpdateResourceAbsenceInput,
+  ) =>
+    execute(
+      {
+        type: "UPDATE_RESOURCE_ABSENCE",
         actorId: currentUser.id,
-        workItemId,
-        planningBucket: "ACTIVE",
-      });
-    }
-    executeMany(commands, "Задача запланирована.");
-  }
+        absenceId,
+        input,
+      },
+      "Отсутствие обновлено.",
+    );
+
+  const deleteResourceAbsence = (absenceId: EntityId) =>
+    execute(
+      { type: "DELETE_RESOURCE_ABSENCE", actorId: currentUser.id, absenceId },
+      "Отсутствие удалено.",
+    );
 
   function saveWorkItem(updates: WorkItemUpdateInput): Promise<boolean> {
     if (!selectedItem) return Promise.resolve(false);
@@ -2449,12 +2473,19 @@ export function App() {
                 />
               ) : projectTab === "WORKLOAD" ? (
                 <ResourcePlanningView
-                  canSchedule={canEditInProject}
+                  canSchedule={
+                    canManageResources && selectedProjectResourcePlanIsMutable
+                  }
                   scope={{ kind: "PROJECT", projectId: selectedProject.id }}
                   state={state}
                   today={today}
+                  onCreateAbsence={createResourceAbsence}
+                  onCreateBooking={createResourceBooking}
+                  onDeleteAbsence={deleteResourceAbsence}
+                  onDeleteBooking={deleteResourceBooking}
                   onOpenWorkItem={openWorkItem}
-                  onScheduleWorkItem={scheduleWorkItem}
+                  onUpdateAbsence={updateResourceAbsence}
+                  onUpdateBooking={updateResourceBooking}
                 />
               ) : (
                 <ProjectOverview
@@ -2554,13 +2585,18 @@ export function App() {
               </div>
             ) : section === "RESOURCES" ? (
               <ResourcePlanningView
-                canSchedule={canEdit}
+                canSchedule={canManageResources}
                 initialRangeWeeks={2}
                 scope={{ kind: "WORKSPACE", workspaceId }}
                 state={state}
                 today={today}
+                onCreateAbsence={createResourceAbsence}
+                onCreateBooking={createResourceBooking}
+                onDeleteAbsence={deleteResourceAbsence}
+                onDeleteBooking={deleteResourceBooking}
                 onOpenWorkItem={openWorkItem}
-                onScheduleWorkItem={scheduleWorkItem}
+                onUpdateAbsence={updateResourceAbsence}
+                onUpdateBooking={updateResourceBooking}
               />
             ) : (
               <div className="global-content">
@@ -2689,6 +2725,9 @@ export function App() {
             (item) =>
               item.projectId === selectedView.item.projectId &&
               !selectedDescendantIds.has(item.id),
+          )}
+          resourceBookings={state.resourceBookings.filter(
+            (booking) => booking.workItemId === selectedView.item.id,
           )}
           returnFocusRef={workItemReturnFocusRef}
           stages={state.stages}

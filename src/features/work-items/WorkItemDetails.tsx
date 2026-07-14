@@ -53,6 +53,7 @@ import type {
   CommentMention,
   EntityId,
   ProjectStage,
+  ResourceBooking,
   User,
   WorkItem,
   WorkItemPriority,
@@ -61,6 +62,7 @@ import type {
   WorkflowTransition,
 } from "../../domain/types";
 import { TimeTrackingSection } from "../time/TimeTrackingSection";
+import { WorkItemResourcePlan } from "../planning/WorkItemResourcePlan";
 import { formatDuration, parseDuration } from "../time/time-format";
 import {
   WorkItemHierarchySection,
@@ -140,6 +142,7 @@ interface WorkItemDetailsProps {
   onTransition: (transitionId: EntityId) => void;
   onUpdateWorklog: (worklogId: EntityId, input: UpdateWorklogInput) => ActionResult;
   projectItems: WorkItem[];
+  resourceBookings?: ResourceBooking[];
   returnFocusRef?: RefObject<HTMLElement | null>;
   stages: ProjectStage[];
   types: WorkItemType[];
@@ -170,6 +173,12 @@ const ACTIVITY_COPY: Record<ActivityEvent["eventType"], string> = {
   PROJECT_CREATED: "создал проект",
   PROJECT_UPDATED: "обновил проект",
   PROJECT_ARCHIVED: "архивировал проект",
+  RESOURCE_BOOKING_CREATED: "добавил бронирование ресурса",
+  RESOURCE_BOOKING_UPDATED: "изменил бронирование ресурса",
+  RESOURCE_BOOKING_DELETED: "удалил бронирование ресурса",
+  RESOURCE_ABSENCE_CREATED: "добавил отсутствие",
+  RESOURCE_ABSENCE_UPDATED: "изменил отсутствие",
+  RESOURCE_ABSENCE_DELETED: "удалил отсутствие",
   STAGE_CREATED: "добавил этап",
   STAGE_UPDATED: "обновил этап",
   STAGE_REORDERED: "изменил порядок этапов",
@@ -346,6 +355,7 @@ export function WorkItemDetails({
   onTransition,
   onUpdateWorklog,
   projectItems,
+  resourceBookings = [],
   returnFocusRef,
   stages,
   types,
@@ -1014,6 +1024,13 @@ export function WorkItemDetails({
           hideChildren={view.type.key === "SUBTASK"}
           onAddChild={!isDirty ? onAddChild : undefined}
           onOpenItem={onOpenRelatedItem}
+        />
+
+        <WorkItemResourcePlan
+          bookings={resourceBookings}
+          item={view.item}
+          project={view.project}
+          users={users}
         />
 
         <aside className="task-properties" aria-label="Свойства задачи">

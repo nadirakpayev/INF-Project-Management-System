@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { createSeedState, SEED_IDS } from "../src/data/seed";
+import { applyDomainCommand } from "../src/domain/commands";
 import type { DomainState } from "../src/domain/types";
 import {
   InMemorySharedStateStore,
@@ -33,6 +34,39 @@ function renameProject(
 }
 
 describe("InMemorySharedStateStore receipt bounds", () => {
+  it("stores a receipt without advancing revision for a same-value resource update", async () => {
+    const store = new InMemorySharedStateStore(
+      createSeedState(new Date("2026-07-13T12:00:00.000Z")),
+    );
+    const before = await store.read();
+    const booking = before.state.resourceBookings[0];
+    let applyCount = 0;
+    const request: StateMutationRequest = {
+      requestId: "request-noop-resource-booking",
+      requestHash: "hash-noop-resource-booking",
+      expectedRevision: 0,
+      apply: (state) => {
+        applyCount += 1;
+        return applyDomainCommand(state, {
+          type: "UPDATE_RESOURCE_BOOKING",
+          actorId: SEED_IDS.users.alina,
+          bookingId: booking.id,
+          input: { totalMinutes: booking.totalMinutes },
+        });
+      },
+    };
+
+    const applied = await store.applyMutation(request);
+    const replayed = await store.applyMutation(request);
+
+    expect(applied.kind).toBe("applied");
+    expect(applied.snapshot.revision).toBe(0);
+    expect(applied.snapshot.updatedAt).toBe(before.updatedAt);
+    expect(replayed.kind).toBe("replayed");
+    expect(replayed.snapshot.revision).toBe(0);
+    expect(applyCount).toBe(1);
+  });
+
   it("returns the current snapshot for a replay without reapplying", async () => {
     const store = new InMemorySharedStateStore(
       createSeedState(new Date("2026-07-13T12:00:00.000Z")),

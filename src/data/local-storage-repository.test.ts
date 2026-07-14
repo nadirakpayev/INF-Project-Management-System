@@ -40,6 +40,8 @@ describe("LocalStorageDomainRepository", () => {
       activeTimers?: unknown;
       savedWorkItemViews?: unknown;
       savedViewFavorites?: unknown;
+      resourceBookings?: unknown;
+      resourceAbsences?: unknown;
       projects: Array<{ id: string; name: string }>;
       comments: Array<{ id: string; body: string }>;
     };
@@ -48,6 +50,8 @@ describe("LocalStorageDomainRepository", () => {
     delete legacy.activeTimers;
     delete legacy.savedWorkItemViews;
     delete legacy.savedViewFavorites;
+    delete legacy.resourceBookings;
+    delete legacy.resourceAbsences;
     legacy.users.forEach((user) => delete user.capacityMinutesPerDay);
     legacy.workItems.forEach((item) => {
       delete item.startDate;
@@ -72,7 +76,7 @@ describe("LocalStorageDomainRepository", () => {
     const result = repository.load();
 
     expect(result.source).toBe("STORAGE");
-    expect(result.state.schemaVersion).toBe(3);
+    expect(result.state.schemaVersion).toBe(4);
     expect(result.state.worklogs).toEqual([]);
     expect(result.state.activeTimers).toEqual([]);
     expect(result.state.projects[0]).toMatchObject(originalProject);
@@ -84,14 +88,17 @@ describe("LocalStorageDomainRepository", () => {
         activeTimers?: unknown[];
         savedWorkItemViews?: unknown[];
         savedViewFavorites?: unknown[];
+        resourceBookings?: unknown[];
+        resourceAbsences?: unknown[];
       };
     };
     expect(persisted.data).toMatchObject({
-      schemaVersion: 3,
+      schemaVersion: 4,
       worklogs: [],
       activeTimers: [],
       savedWorkItemViews: [],
       savedViewFavorites: [],
+      resourceAbsences: [],
     });
   });
 
@@ -106,6 +113,8 @@ describe("LocalStorageDomainRepository", () => {
       activeTimers?: unknown;
       savedWorkItemViews?: unknown;
       savedViewFavorites?: unknown;
+      resourceBookings?: unknown;
+      resourceAbsences?: unknown;
       projects: Array<{ name: string }>;
     };
     legacy.schemaVersion = 1;
@@ -113,12 +122,14 @@ describe("LocalStorageDomainRepository", () => {
     delete legacy.activeTimers;
     delete legacy.savedWorkItemViews;
     delete legacy.savedViewFavorites;
+    delete legacy.resourceBookings;
+    delete legacy.resourceAbsences;
     legacy.projects[0].name = "Проект из v1";
 
     const preview = repository.previewImport(JSON.stringify(legacy));
 
     expect(preview.source).toBe("RAW_STATE");
-    expect(preview.state.schemaVersion).toBe(3);
+    expect(preview.state.schemaVersion).toBe(4);
     expect(preview.state.projects[0].name).toBe("Проект из v1");
     expect(preview.state.worklogs).toEqual([]);
   });
@@ -135,12 +146,46 @@ describe("LocalStorageDomainRepository", () => {
     legacy.schemaVersion = 2;
     delete legacy.savedWorkItemViews;
     delete legacy.savedViewFavorites;
+    delete legacy.resourceBookings;
+    delete legacy.resourceAbsences;
 
     const preview = repository.previewImport(JSON.stringify(legacy));
 
-    expect(preview.state.schemaVersion).toBe(3);
+    expect(preview.state.schemaVersion).toBe(4);
     expect(preview.state.savedWorkItemViews).toEqual([]);
     expect(preview.state.savedViewFavorites).toEqual([]);
+    expect(preview.state.resourceBookings.length).toBeGreaterThan(0);
+    expect(preview.state.resourceAbsences).toEqual([]);
+  });
+
+  it("migrates a raw v3 import and persists the new resource collections", () => {
+    const storage = new MemoryStorage();
+    const repository = new LocalStorageDomainRepository({
+      storage,
+      now: () => fixedDate,
+    });
+    const legacy = structuredClone(createSeedState(fixedDate)) as unknown as Record<
+      string,
+      unknown
+    >;
+    legacy.schemaVersion = 3;
+    delete legacy.resourceBookings;
+    delete legacy.resourceAbsences;
+
+    const preview = repository.previewImport(JSON.stringify(legacy));
+    expect(preview.state.schemaVersion).toBe(4);
+    expect(
+      preview.state.resourceBookings.find(
+        (booking) => booking.workItemId === "work-item-pm-3",
+      )?.id,
+    ).toBe("resource-booking-migrated-work-item-pm-3");
+    expect(preview.state.resourceAbsences).toEqual([]);
+
+    repository.importState(JSON.stringify(legacy), createSeedState(fixedDate));
+    const loaded = repository.load().state;
+    expect(loaded.schemaVersion).toBe(4);
+    expect(loaded.resourceBookings).toEqual(preview.state.resourceBookings);
+    expect(loaded.resourceAbsences).toEqual([]);
   });
 
   it("создает seed один раз и затем загружает сохраненное состояние", () => {

@@ -93,6 +93,10 @@ const PERMISSION_COPY: Record<
     label: "Управление журналом времени",
     description: "Изменение записей времени команды",
   },
+  MANAGE_RESOURCES: {
+    label: "Управление ресурсами",
+    description: "Бронирования, доступность и отсутствия команды",
+  },
 };
 
 export function RoleAccessPanel({

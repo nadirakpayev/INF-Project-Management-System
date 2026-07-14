@@ -18,6 +18,7 @@ export const PERMISSION_ACTIONS = [
   "ADD_COMMENTS",
   "TRACK_TIME",
   "MANAGE_WORKLOGS",
+  "MANAGE_RESOURCES",
 ] as const;
 
 export type PermissionAction = (typeof PERMISSION_ACTIONS)[number];
@@ -34,6 +35,7 @@ const ACTION_ROLES: Record<PermissionAction, readonly WorkspaceRole[]> = {
   ADD_COMMENTS: ["ADMIN", "MANAGER", "MEMBER"],
   TRACK_TIME: ["ADMIN", "MANAGER", "MEMBER"],
   MANAGE_WORKLOGS: ["ADMIN", "MANAGER"],
+  MANAGE_RESOURCES: ["ADMIN", "MANAGER"],
 };
 
 export type RolePermissionMatrix = Readonly<

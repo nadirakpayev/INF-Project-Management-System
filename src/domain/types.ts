@@ -1,4 +1,4 @@
-export const DOMAIN_SCHEMA_VERSION = 3 as const;
+export const DOMAIN_SCHEMA_VERSION = 4 as const;
 export const MAX_SAVED_VIEW_CONDITIONS = 20;
 export const MAX_SAVED_VIEW_CONFIGURATION_ENCODED_LENGTH = 5_500;
 export const MAX_SAVED_VIEW_FILTER_VALUES = 100;
@@ -87,6 +87,19 @@ export const SAVED_VIEW_SORT_FIELDS = [
   "ASSIGNEE",
 ] as const;
 export const SORT_DIRECTIONS = ["ASC", "DESC"] as const;
+export const RESOURCE_BOOKING_STATUSES = ["CONFIRMED", "TENTATIVE"] as const;
+export const RESOURCE_ABSENCE_KINDS = [
+  "VACATION",
+  "SICK_LEAVE",
+  "DAY_OFF",
+  "OTHER",
+] as const;
+export const MAX_RESOURCE_BOOKINGS_PER_WORKSPACE = 10_000;
+export const MAX_RESOURCE_ABSENCES_PER_WORKSPACE = 5_000;
+export const MAX_RESOURCE_TITLE_LENGTH = 200;
+export const MAX_RESOURCE_NOTES_LENGTH = 10_000;
+export const MAX_CAPACITY_MINUTES_PER_DAY = 24 * 60;
+export const MAX_RESOURCE_BOOKING_SPAN_DAYS = 732;
 
 export type SavedViewVisibility = (typeof SAVED_VIEW_VISIBILITIES)[number];
 export type SavedViewFilterMatch = (typeof SAVED_VIEW_FILTER_MATCHES)[number];
@@ -95,6 +108,9 @@ export type SavedViewFilterOperator =
   (typeof SAVED_VIEW_FILTER_OPERATORS)[number];
 export type SavedViewSortField = (typeof SAVED_VIEW_SORT_FIELDS)[number];
 export type SortDirection = (typeof SORT_DIRECTIONS)[number];
+export type ResourceBookingStatus =
+  (typeof RESOURCE_BOOKING_STATUSES)[number];
+export type ResourceAbsenceKind = (typeof RESOURCE_ABSENCE_KINDS)[number];
 
 export type SavedWorkItemViewLocation =
   | { type: "WORKSPACE" }
@@ -293,6 +309,29 @@ export interface SavedViewFavorite extends BaseEntity {
   userId: EntityId;
 }
 
+export interface ResourceBooking extends BaseEntity {
+  workspaceId: EntityId;
+  projectId: EntityId;
+  userId: EntityId;
+  workItemId?: EntityId;
+  title?: string;
+  startDate: IsoDate;
+  endDate: IsoDate;
+  totalMinutes: number;
+  status: ResourceBookingStatus;
+  notes?: string;
+}
+
+export interface ResourceAbsence extends BaseEntity {
+  workspaceId: EntityId;
+  userId: EntityId;
+  kind: ResourceAbsenceKind;
+  startDate: IsoDate;
+  endDate: IsoDate;
+  unavailableMinutesPerDay?: number;
+  notes?: string;
+}
+
 export interface Notification extends BaseEntity {
   occurredAt: IsoDateTime;
   userId: EntityId;
@@ -309,7 +348,9 @@ export type ActivityEntityType =
   | "STAGE"
   | "WORK_ITEM"
   | "COMMENT"
-  | "WORKLOG";
+  | "WORKLOG"
+  | "RESOURCE_BOOKING"
+  | "RESOURCE_ABSENCE";
 
 export type ActivityEventType =
   | "USER_ADDED"
@@ -336,7 +377,13 @@ export type ActivityEventType =
   | "WORKLOG_DELETED"
   | "TIMER_STARTED"
   | "TIMER_STOPPED"
-  | "TIMER_DISCARDED";
+  | "TIMER_DISCARDED"
+  | "RESOURCE_BOOKING_CREATED"
+  | "RESOURCE_BOOKING_UPDATED"
+  | "RESOURCE_BOOKING_DELETED"
+  | "RESOURCE_ABSENCE_CREATED"
+  | "RESOURCE_ABSENCE_UPDATED"
+  | "RESOURCE_ABSENCE_DELETED";
 
 export interface ActivityEvent extends BaseEntity {
   entityType: ActivityEntityType;
@@ -374,5 +421,7 @@ export interface DomainState {
   activityEvents: ActivityEvent[];
   savedWorkItemViews: SavedWorkItemView[];
   savedViewFavorites: SavedViewFavorite[];
+  resourceBookings: ResourceBooking[];
+  resourceAbsences: ResourceAbsence[];
   notifications?: Notification[];
 }

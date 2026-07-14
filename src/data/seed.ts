@@ -6,6 +6,8 @@ import type {
   DomainState,
   Project,
   ProjectStage,
+  ResourceAbsence,
+  ResourceBooking,
   WorkItem,
   Worklog,
   WorkflowStatus,
@@ -773,6 +775,78 @@ export function createSeedState(firstLaunch = new Date()): DomainState {
     }),
   ];
 
+  const doneStatusIds = new Set(
+    workflowStatuses
+      .filter((status) => status.category === "DONE")
+      .map((status) => status.id),
+  );
+  const resourceBookings: ResourceBooking[] = [
+    ...workItems
+      .filter((workItem) => {
+        const estimate =
+          workItem.remainingEstimateMinutes ?? workItem.originalEstimateMinutes;
+        return Boolean(
+          !workItem.archivedAt &&
+            workItem.planningBucket === "ACTIVE" &&
+            workItem.assigneeId &&
+            workItem.startDate &&
+            workItem.dueDate &&
+            !doneStatusIds.has(workItem.statusId) &&
+            estimate &&
+            estimate > 0,
+        );
+      })
+      .map((workItem) => ({
+        id: `resource-booking-migrated-${workItem.id}`,
+        ...time,
+        workspaceId: SEED_IDS.workspace,
+        projectId: workItem.projectId,
+        userId: workItem.assigneeId!,
+        workItemId: workItem.id,
+        startDate: workItem.startDate!,
+        endDate: workItem.dueDate!,
+        totalMinutes:
+          workItem.remainingEstimateMinutes ?? workItem.originalEstimateMinutes!,
+        status: "CONFIRMED" as const,
+      })),
+    {
+      id: "resource-booking-product-demo",
+      ...time,
+      workspaceId: SEED_IDS.workspace,
+      projectId: SEED_IDS.projects.pmSystem,
+      userId: SEED_IDS.users.olga,
+      title: "Поддержка продуктового демо",
+      startDate: T(5),
+      endDate: T(7),
+      totalMinutes: 600,
+      status: "TENTATIVE",
+      notes: "Подтвердить после согласования состава пилота.",
+    },
+  ];
+
+  const resourceAbsences: ResourceAbsence[] = [
+    {
+      id: "resource-absence-maria-vacation",
+      ...time,
+      workspaceId: SEED_IDS.workspace,
+      userId: SEED_IDS.users.maria,
+      kind: "VACATION",
+      startDate: T(7),
+      endDate: T(11),
+      notes: "Плановый отпуск.",
+    },
+    {
+      id: "resource-absence-olga-partial",
+      ...time,
+      workspaceId: SEED_IDS.workspace,
+      userId: SEED_IDS.users.olga,
+      kind: "DAY_OFF",
+      startDate: T(2),
+      endDate: T(2),
+      unavailableMinutesPerDay: 240,
+    },
+  ];
+
   const comments: Comment[] = [
     {
       id: "comment-pm-2",
@@ -887,7 +961,7 @@ export function createSeedState(firstLaunch = new Date()): DomainState {
   ];
 
   const state: DomainState = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     seededAt: timestamp,
     currentUserId: SEED_IDS.users.alina,
     workspaces: [
@@ -951,6 +1025,8 @@ export function createSeedState(firstLaunch = new Date()): DomainState {
     activityEvents,
     savedWorkItemViews: [],
     savedViewFavorites: [],
+    resourceBookings,
+    resourceAbsences,
   };
 
   assertDomainStateIntegrity(state);

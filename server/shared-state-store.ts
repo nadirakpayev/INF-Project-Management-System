@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 import type { DomainState } from "../src/domain/types";
 
 export interface SharedStateSnapshot {
@@ -164,12 +166,18 @@ export class InMemorySharedStateStore implements SharedStateStore {
       }
 
       const nextState = request.apply(cloneState(current.state));
-      const nextSnapshot: SharedStateSnapshot = {
-        revision: current.revision + 1,
-        state: cloneState(nextState),
-        updatedAt: now.toISOString(),
-      };
-      this.snapshot = nextSnapshot;
+      const persistedNextState = cloneState(nextState);
+      const stateChanged = !isDeepStrictEqual(persistedNextState, current.state);
+      const nextSnapshot: SharedStateSnapshot = stateChanged
+        ? {
+            revision: current.revision + 1,
+            state: persistedNextState,
+            updatedAt: now.toISOString(),
+          }
+        : current;
+      if (stateChanged) {
+        this.snapshot = nextSnapshot;
+      }
       this.receipts.set(request.requestId, {
         requestHash: request.requestHash,
         resultRevision: nextSnapshot.revision,

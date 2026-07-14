@@ -1,4 +1,8 @@
 import type { DomainCommand } from "../src/domain/commands";
+import {
+  getInclusiveIsoDateSpanDays,
+  hasWorkingDayInDateRange,
+} from "../src/domain/resource-calendar";
 import { isSavedViewConfigurationWithinLimit } from "../src/domain/saved-view-limits";
 import {
   DOMAIN_SCHEMA_VERSION,
@@ -6,6 +10,12 @@ import {
   MAX_SAVED_VIEW_FILTER_VALUES,
   MAX_SAVED_VIEW_FILTER_VALUE_LENGTH,
   MAX_SAVED_VIEW_SORT_FIELDS,
+  MAX_RESOURCE_NOTES_LENGTH,
+  MAX_RESOURCE_BOOKING_SPAN_DAYS,
+  MAX_RESOURCE_TITLE_LENGTH,
+  MAX_CAPACITY_MINUTES_PER_DAY,
+  RESOURCE_ABSENCE_KINDS,
+  RESOURCE_BOOKING_STATUSES,
   type DomainState,
   type SavedWorkItemViewQuery,
   type SavedWorkItemViewSort,
@@ -81,6 +91,12 @@ const COMMAND_TYPES = [
   "UPDATE_SAVED_VIEW",
   "DELETE_SAVED_VIEW",
   "SET_SAVED_VIEW_FAVORITE",
+  "CREATE_RESOURCE_BOOKING",
+  "UPDATE_RESOURCE_BOOKING",
+  "DELETE_RESOURCE_BOOKING",
+  "CREATE_RESOURCE_ABSENCE",
+  "UPDATE_RESOURCE_ABSENCE",
+  "DELETE_RESOURCE_ABSENCE",
 ] as const;
 
 type RemoteCommandType = (typeof COMMAND_TYPES)[number];
@@ -527,6 +543,202 @@ function isIsoDateString(value: string): boolean {
       .toISOString()
       .slice(0, 10) === value
   );
+}
+
+function validateIsoDateField(
+  input: JsonObject,
+  key: string,
+  path: string,
+  required: boolean,
+): void {
+  const value = input[key];
+  if (value === undefined && !required) return;
+  if (typeof value !== "string" || !isIsoDateString(value)) {
+    throw new ApiInputError(`${path}.${key} должен содержать дату YYYY-MM-DD.`);
+  }
+}
+
+function validateResourceBookingDateRange(
+  input: JsonObject,
+  path: string,
+): void {
+  if (typeof input.startDate !== "string" || typeof input.endDate !== "string") {
+    return;
+  }
+  const spanDays = getInclusiveIsoDateSpanDays(input.startDate, input.endDate);
+  if (spanDays === undefined) {
+    throw new ApiInputError(
+      `${path}.startDate не может быть позже ${path}.endDate.`,
+    );
+  }
+  if (spanDays > MAX_RESOURCE_BOOKING_SPAN_DAYS) {
+    throw new ApiInputError(
+      `${path} не может охватывать более ${MAX_RESOURCE_BOOKING_SPAN_DAYS} календарных дней.`,
+    );
+  }
+  if (!hasWorkingDayInDateRange(input.startDate, input.endDate)) {
+    throw new ApiInputError(
+      `${path} должно включать хотя бы один рабочий день.`,
+    );
+  }
+}
+
+function validateCreateResourceBookingInput(
+  input: JsonObject,
+  path: string,
+): void {
+  assertAllowedKeys(
+    input,
+    [
+      "id",
+      "workspaceId",
+      "projectId",
+      "userId",
+      "workItemId",
+      "title",
+      "startDate",
+      "endDate",
+      "totalMinutes",
+      "status",
+      "notes",
+    ],
+    path,
+  );
+  optionalId(input, "id", path);
+  requireId(input, "workspaceId", path);
+  requireId(input, "projectId", path);
+  requireId(input, "userId", path);
+  optionalId(input, "workItemId", path);
+  optionalString(input, "title", path, { maxLength: MAX_RESOURCE_TITLE_LENGTH });
+  if (
+    input.workItemId === undefined &&
+    (typeof input.title !== "string" || !input.title.trim())
+  ) {
+    throw new ApiInputError(`${path}.title обязателен для бронирования без задачи.`);
+  }
+  validateIsoDateField(input, "startDate", path, true);
+  validateIsoDateField(input, "endDate", path, true);
+  validateResourceBookingDateRange(input, path);
+  requireInteger(input, "totalMinutes", path, 1);
+  optionalEnum(input, "status", RESOURCE_BOOKING_STATUSES, path);
+  optionalString(input, "notes", path, { maxLength: MAX_RESOURCE_NOTES_LENGTH });
+}
+
+function validateUpdateResourceBookingInput(
+  input: JsonObject,
+  path: string,
+): void {
+  assertAllowedKeys(
+    input,
+    [
+      "projectId",
+      "userId",
+      "workItemId",
+      "title",
+      "startDate",
+      "endDate",
+      "totalMinutes",
+      "status",
+      "notes",
+    ],
+    path,
+  );
+  if (Object.keys(input).length === 0) {
+    throw new ApiInputError(`${path} должен содержать хотя бы одно изменение.`);
+  }
+  optionalId(input, "projectId", path);
+  optionalId(input, "userId", path);
+  optionalId(input, "workItemId", path, true);
+  optionalString(input, "title", path, {
+    nullable: true,
+    maxLength: MAX_RESOURCE_TITLE_LENGTH,
+  });
+  validateIsoDateField(input, "startDate", path, false);
+  validateIsoDateField(input, "endDate", path, false);
+  validateResourceBookingDateRange(input, path);
+  optionalInteger(input, "totalMinutes", path, { minimum: 1 });
+  optionalEnum(input, "status", RESOURCE_BOOKING_STATUSES, path);
+  optionalString(input, "notes", path, {
+    nullable: true,
+    maxLength: MAX_RESOURCE_NOTES_LENGTH,
+  });
+}
+
+function validateCreateResourceAbsenceInput(
+  input: JsonObject,
+  path: string,
+): void {
+  assertAllowedKeys(
+    input,
+    [
+      "id",
+      "workspaceId",
+      "userId",
+      "kind",
+      "startDate",
+      "endDate",
+      "unavailableMinutesPerDay",
+      "notes",
+    ],
+    path,
+  );
+  optionalId(input, "id", path);
+  requireId(input, "workspaceId", path);
+  requireId(input, "userId", path);
+  requireEnum(input, "kind", RESOURCE_ABSENCE_KINDS, path);
+  validateIsoDateField(input, "startDate", path, true);
+  validateIsoDateField(input, "endDate", path, true);
+  optionalInteger(input, "unavailableMinutesPerDay", path, { minimum: 1 });
+  if (
+    typeof input.unavailableMinutesPerDay === "number" &&
+    input.unavailableMinutesPerDay > MAX_CAPACITY_MINUTES_PER_DAY
+  ) {
+    throw new ApiInputError(
+      `${path}.unavailableMinutesPerDay не может превышать ${MAX_CAPACITY_MINUTES_PER_DAY}.`,
+    );
+  }
+  optionalString(input, "notes", path, { maxLength: MAX_RESOURCE_NOTES_LENGTH });
+}
+
+function validateUpdateResourceAbsenceInput(
+  input: JsonObject,
+  path: string,
+): void {
+  assertAllowedKeys(
+    input,
+    [
+      "userId",
+      "kind",
+      "startDate",
+      "endDate",
+      "unavailableMinutesPerDay",
+      "notes",
+    ],
+    path,
+  );
+  if (Object.keys(input).length === 0) {
+    throw new ApiInputError(`${path} должен содержать хотя бы одно изменение.`);
+  }
+  optionalId(input, "userId", path);
+  optionalEnum(input, "kind", RESOURCE_ABSENCE_KINDS, path);
+  validateIsoDateField(input, "startDate", path, false);
+  validateIsoDateField(input, "endDate", path, false);
+  optionalInteger(input, "unavailableMinutesPerDay", path, {
+    nullable: true,
+    minimum: 1,
+  });
+  if (
+    typeof input.unavailableMinutesPerDay === "number" &&
+    input.unavailableMinutesPerDay > MAX_CAPACITY_MINUTES_PER_DAY
+  ) {
+    throw new ApiInputError(
+      `${path}.unavailableMinutesPerDay не может превышать ${MAX_CAPACITY_MINUTES_PER_DAY}.`,
+    );
+  }
+  optionalString(input, "notes", path, {
+    nullable: true,
+    maxLength: MAX_RESOURCE_NOTES_LENGTH,
+  });
 }
 
 function validateSavedViewQuery(value: unknown, path: string): void {
@@ -1021,6 +1233,50 @@ function validateCommand(value: unknown, index: number): { command: DomainComman
       requireBoolean(command, "favorite", path);
       break;
     }
+    case "CREATE_RESOURCE_BOOKING": {
+      actorId = validateActorCommand(command, path, ["input"]);
+      validateCreateResourceBookingInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
+    case "UPDATE_RESOURCE_BOOKING": {
+      actorId = validateActorCommand(command, path, ["bookingId", "input"]);
+      requireId(command, "bookingId", path);
+      validateUpdateResourceBookingInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
+    case "DELETE_RESOURCE_BOOKING": {
+      actorId = validateActorCommand(command, path, ["bookingId"]);
+      requireId(command, "bookingId", path);
+      break;
+    }
+    case "CREATE_RESOURCE_ABSENCE": {
+      actorId = validateActorCommand(command, path, ["input"]);
+      validateCreateResourceAbsenceInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
+    case "UPDATE_RESOURCE_ABSENCE": {
+      actorId = validateActorCommand(command, path, ["absenceId", "input"]);
+      requireId(command, "absenceId", path);
+      validateUpdateResourceAbsenceInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
+    case "DELETE_RESOURCE_ABSENCE": {
+      actorId = validateActorCommand(command, path, ["absenceId"]);
+      requireId(command, "absenceId", path);
+      break;
+    }
   }
 
   return { command: command as DomainCommand, actorId };
@@ -1080,6 +1336,8 @@ export function validateReplacementBody(body: unknown): DomainState {
     "activityEvents",
     "savedWorkItemViews",
     "savedViewFavorites",
+    "resourceBookings",
+    "resourceAbsences",
   ] as const;
 
   const schemaVersion = requireInteger(state, "schemaVersion", "body.state", 1);

@@ -30,7 +30,7 @@ describe("R0 seed", () => {
 
   it("содержит реалистичные capacity, расписание, оценки и историю времени", () => {
     const state = createSeedState(new Date("2026-07-11T09:00:00.000Z"));
-    expect(state.schemaVersion).toBe(3);
+    expect(state.schemaVersion).toBe(4);
     expect(state.users.every((user) => (user.capacityMinutesPerDay ?? 0) > 0)).toBe(
       true,
     );
@@ -46,5 +46,21 @@ describe("R0 seed", () => {
     expect(state.activeTimers).toEqual([]);
     expect(state.savedWorkItemViews).toEqual([]);
     expect(state.savedViewFavorites).toEqual([]);
+    expect(state.resourceBookings.length).toBeGreaterThan(1);
+    expect(
+      state.resourceBookings.find(
+        (booking) => booking.id === "resource-booking-migrated-work-item-pm-3",
+      ),
+    ).toMatchObject({
+      workItemId: "work-item-pm-3",
+      totalMinutes: 420,
+      status: "CONFIRMED",
+    });
+    expect(
+      state.resourceBookings.find(
+        (booking) => booking.id === "resource-booking-product-demo",
+      )?.status,
+    ).toBe("TENTATIVE");
+    expect(state.resourceAbsences).toHaveLength(2);
   });
 });

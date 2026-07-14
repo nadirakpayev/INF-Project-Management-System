@@ -3,21 +3,22 @@ import type {
   EntityId,
   IsoDate,
   Project,
+  ResourceAbsence,
+  ResourceBooking,
   User,
   WorkItem,
 } from "../../domain/types";
 import {
-  distributeRemainingEstimate,
-  getResourceWeek,
-  shiftResourceWeek,
+  distributeMinutes,
+  getResourceLoadLevel,
+  getResourcePeriod,
+  getWorkItemEstimate,
   type ResourceDayMetrics,
-  type ResourceLoadLevel,
   type ResourcePlanningMode,
   type ResourceWeekDay,
 } from "./capacity-model";
 
 export const RESOURCE_RANGE_WEEKS = [1, 2, 4] as const;
-
 export type ResourceRangeWeeks = (typeof RESOURCE_RANGE_WEEKS)[number];
 
 export type ResourcePlanningScope =
@@ -29,15 +30,19 @@ export type ResourcePlanningScope =
     };
 
 export interface ScopedResourceDayMetrics extends ResourceDayMetrics {
+  scopeConfirmedMinutes: number;
+  scopeTentativeMinutes: number;
   scopePlannedMinutes: number;
   externalPlannedMinutes: number;
   scopeActualMinutes: number;
 }
 
 export interface ScopedResourceTaskAllocation {
-  workItem: WorkItem;
+  booking: ResourceBooking;
+  workItem?: WorkItem;
   project: Project;
   key: string;
+  title: string;
   startColumn: number;
   span: number;
   lane: number;
@@ -48,9 +53,15 @@ export interface ScopedResourceRow {
   user: User;
   days: ScopedResourceDayMetrics[];
   allocations: ScopedResourceTaskAllocation[];
+  absences: ResourceAbsence[];
   projects: Project[];
   laneCount: number;
+  baseCapacityMinutes?: number;
+  absenceMinutes: number;
   capacityMinutes?: number;
+  confirmedMinutes: number;
+  tentativeMinutes: number;
+  scopeTentativeMinutes: number;
   plannedMinutes: number;
   scopePlannedMinutes: number;
   externalPlannedMinutes: number;
@@ -66,14 +77,19 @@ export interface ScopedResourcePoolItem {
   workItem: WorkItem;
   project: Project;
   key: string;
-  isBacklog: boolean;
-  missingAssignee: boolean;
-  missingDates: boolean;
+  estimateMinutes?: number;
+  bookedMinutes: number;
+  remainingMinutes?: number;
   missingEstimate: boolean;
 }
 
 export interface ScopedResourceTotals {
+  baseCapacityMinutes?: number;
+  absenceMinutes: number;
   capacityMinutes?: number;
+  confirmedMinutes: number;
+  tentativeMinutes: number;
+  scopeTentativeMinutes: number;
   plannedMinutes: number;
   scopePlannedMinutes: number;
   externalPlannedMinutes: number;
@@ -98,35 +114,6 @@ export interface ScopedResourcePlanningModel {
   totals: ScopedResourceTotals;
 }
 
-function hasMissingEstimate(workItem: WorkItem): boolean {
-  return (
-    workItem.remainingEstimateMinutes === undefined &&
-    workItem.originalEstimateMinutes === undefined
-  );
-}
-
-function loadLevel(
-  plannedMinutes: number,
-  capacityMinutes?: number,
-): ResourceLoadLevel {
-  if (capacityMinutes === undefined) return "UNSET";
-  if (plannedMinutes === 0) return "EMPTY";
-  if (capacityMinutes <= 0 || plannedMinutes > capacityMinutes) {
-    return "OVERLOADED";
-  }
-  if (plannedMinutes >= capacityMinutes * 0.75) return "BALANCED";
-  return "AVAILABLE";
-}
-
-function getResourcePeriod(
-  anchorDate: IsoDate,
-  rangeWeeks: ResourceRangeWeeks,
-): ResourceWeekDay[] {
-  return Array.from({ length: rangeWeeks }, (_, weekIndex) =>
-    getResourceWeek(shiftResourceWeek(anchorDate, weekIndex)),
-  ).flat();
-}
-
 function assignLanes(
   allocations: Omit<ScopedResourceTaskAllocation, "lane">[],
 ): ScopedResourceTaskAllocation[] {
@@ -149,136 +136,104 @@ function assignLanes(
     });
 }
 
+function getWorkspaceId(
+  state: DomainState,
+  scope: ResourcePlanningScope,
+): EntityId | undefined {
+  return scope.kind === "WORKSPACE"
+    ? scope.workspaceId
+    : state.projects.find((project) => project.id === scope.projectId)
+        ?.workspaceId;
+}
+
+function activeWorkspaceProjects(
+  state: DomainState,
+  workspaceId: EntityId,
+): Project[] {
+  return state.projects.filter(
+    (project) =>
+      project.workspaceId === workspaceId &&
+      !project.archivedAt &&
+      project.status !== "ARCHIVED" &&
+      project.status !== "COMPLETED",
+  );
+}
+
+function isBookingInPeriod(
+  booking: ResourceBooking,
+  start: IsoDate,
+  end: IsoDate,
+): boolean {
+  return booking.startDate <= end && booking.endDate >= start;
+}
+
+function isAbsenceInPeriod(
+  absence: ResourceAbsence,
+  start: IsoDate,
+  end: IsoDate,
+): boolean {
+  return absence.startDate <= end && absence.endDate >= start;
+}
+
 function mapAllocations(
-  workItems: WorkItem[],
+  bookings: ResourceBooking[],
   userId: EntityId,
   days: ResourceWeekDay[],
   projectById: Map<EntityId, Project>,
+  workItemById: Map<EntityId, WorkItem>,
 ): ScopedResourceTaskAllocation[] {
   const visibleDates = new Set(days.map((day) => day.date));
-  const allocations = workItems.flatMap<
-    Omit<ScopedResourceTaskAllocation, "lane">
-  >((workItem) => {
-    if (
-      workItem.assigneeId !== userId ||
-      !workItem.startDate ||
-      !workItem.dueDate
-    ) {
-      return [];
-    }
-
-    const project = projectById.get(workItem.projectId);
-    if (!project) return [];
-    const covered = days.filter(
-      (day) => day.date >= workItem.startDate! && day.date <= workItem.dueDate!,
-    );
-    if (covered.length === 0) return [];
-
-    const startColumn = days.findIndex((day) => day.date === covered[0].date) + 1;
-    const endColumn =
-      days.findIndex((day) => day.date === covered[covered.length - 1].date) + 1;
-    const visiblePlannedMinutes = distributeRemainingEstimate(workItem).reduce(
-      (total, allocation) =>
-        visibleDates.has(allocation.date) ? total + allocation.minutes : total,
-      0,
-    );
-
-    return [
-      {
-        workItem,
+  return assignLanes(
+    bookings.flatMap<Omit<ScopedResourceTaskAllocation, "lane">>((booking) => {
+      if (booking.userId !== userId) return [];
+      const project = projectById.get(booking.projectId);
+      if (!project) return [];
+      const covered = days.filter(
+        (day) => day.date >= booking.startDate && day.date <= booking.endDate,
+      );
+      if (covered.length === 0) return [];
+      const startColumn = days.findIndex((day) => day.date === covered[0]!.date) + 1;
+      const endColumn =
+        days.findIndex((day) => day.date === covered.at(-1)!.date) + 1;
+      const workItem = booking.workItemId
+        ? workItemById.get(booking.workItemId)
+        : undefined;
+      const visiblePlannedMinutes = distributeMinutes(
+        booking.totalMinutes,
+        booking.startDate,
+        booking.endDate,
+      ).reduce(
+        (total, allocation) =>
+          visibleDates.has(allocation.date) ? total + allocation.minutes : total,
+        0,
+      );
+      return [{
+        booking,
+        ...(workItem ? { workItem } : {}),
         project,
-        key: `${project.key}-${workItem.sequence}`,
+        key: workItem ? `${project.key}-${workItem.sequence}` : booking.title ?? project.key,
+        title: booking.title ?? workItem?.title ?? "Бронирование ресурса",
         startColumn,
         span: endColumn - startColumn + 1,
         visiblePlannedMinutes,
-      },
-    ];
-  });
-
-  return assignLanes(allocations);
-}
-
-function getSchedulableUserIds(
-  state: DomainState,
-  workspaceId: EntityId,
-): Set<EntityId> {
-  const activeUserIds = new Set(
-    state.users
-      .filter((user) => user.status === "ACTIVE")
-      .map((user) => user.id),
-  );
-  return new Set(
-    state.workspaceMembers
-      .filter(
-        (membership) =>
-          membership.workspaceId === workspaceId &&
-          membership.role !== "VIEWER" &&
-          activeUserIds.has(membership.userId),
-      )
-      .map((membership) => membership.userId),
+      }];
+    }),
   );
 }
 
-function getScopeUsers(
-  state: DomainState,
-  scope: ResourcePlanningScope,
-  project: Project | undefined,
-  peopleItems: WorkItem[],
-  peopleItemIds: Set<EntityId>,
-  visibleDates: Set<IsoDate>,
-): User[] {
-  const workspaceId =
-    scope.kind === "PROJECT" ? project?.workspaceId : scope.workspaceId;
-  if (!workspaceId) return [];
-
-  const schedulableUserIds = getSchedulableUserIds(state, workspaceId);
-  const scopeUserIds = new Set<EntityId>();
-  if (scope.kind === "WORKSPACE") {
-    for (const userId of schedulableUserIds) scopeUserIds.add(userId);
-  } else if (project) {
-    for (const membership of state.teamMembers) {
-      if (
-        membership.teamId === project.teamId &&
-        schedulableUserIds.has(membership.userId)
-      ) {
-        scopeUserIds.add(membership.userId);
-      }
-    }
-  }
-  for (const item of peopleItems) {
-    if (
-      item.assigneeId &&
-      distributeRemainingEstimate(item).some((allocation) =>
-        visibleDates.has(allocation.date),
-      )
-    ) {
-      scopeUserIds.add(item.assigneeId);
-    }
-  }
-  for (const worklog of state.worklogs) {
-    if (
-      peopleItemIds.has(worklog.workItemId) &&
-      visibleDates.has(worklog.workDate)
-    ) {
-      scopeUserIds.add(worklog.authorId);
-    }
-  }
-
-  return state.users
-    .filter((user) => scopeUserIds.has(user.id))
-    .toSorted((left, right) =>
-      left.displayName.localeCompare(right.displayName, "ru"),
-    );
-}
-
-function addAllocationsToMap(
-  target: Map<string, number>,
-  workItems: WorkItem[],
+function addBookingsToMap(
+  bookings: ResourceBooking[],
+  confirmed: Map<string, number>,
+  tentative: Map<string, number>,
 ): void {
-  for (const workItem of workItems) {
-    if (!workItem.assigneeId) continue;
-    for (const allocation of distributeRemainingEstimate(workItem)) {
-      const key = `${workItem.assigneeId}:${allocation.date}`;
+  for (const booking of bookings) {
+    const target = booking.status === "CONFIRMED" ? confirmed : tentative;
+    for (const allocation of distributeMinutes(
+      booking.totalMinutes,
+      booking.startDate,
+      booking.endDate,
+    )) {
+      const key = `${booking.userId}:${allocation.date}`;
       target.set(key, (target.get(key) ?? 0) + allocation.minutes);
     }
   }
@@ -287,11 +242,14 @@ function addAllocationsToMap(
 function addWorklogsToMap(
   target: Map<string, number>,
   state: DomainState,
-  itemIds: Set<EntityId>,
+  workItemIds: Set<EntityId>,
   visibleDates: Set<IsoDate>,
 ): void {
   for (const worklog of state.worklogs) {
-    if (!itemIds.has(worklog.workItemId) || !visibleDates.has(worklog.workDate)) {
+    if (
+      !workItemIds.has(worklog.workItemId) ||
+      !visibleDates.has(worklog.workDate)
+    ) {
       continue;
     }
     const key = `${worklog.authorId}:${worklog.workDate}`;
@@ -299,29 +257,36 @@ function addWorklogsToMap(
   }
 }
 
-function rowProjects(
-  workItems: WorkItem[],
-  userId: EntityId,
-  visibleDates: Set<IsoDate>,
-  projectById: Map<EntityId, Project>,
-): Project[] {
-  const projectIds = new Set<EntityId>();
-  for (const item of workItems) {
-    if (item.assigneeId !== userId) continue;
-    if (
-      distributeRemainingEstimate(item).some((allocation) =>
-        visibleDates.has(allocation.date),
+function getSchedulableUserIds(
+  state: DomainState,
+  workspaceId: EntityId,
+): Set<EntityId> {
+  const active = new Set(
+    state.users.filter((user) => user.status === "ACTIVE").map((user) => user.id),
+  );
+  return new Set(
+    state.workspaceMembers
+      .filter(
+        (member) =>
+          member.workspaceId === workspaceId &&
+          member.role !== "VIEWER" &&
+          active.has(member.userId),
       )
-    ) {
-      projectIds.add(item.projectId);
-    }
-  }
-  return [...projectIds]
-    .flatMap((projectId) => {
-      const project = projectById.get(projectId);
-      return project ? [project] : [];
-    })
-    .toSorted((left, right) => left.name.localeCompare(right.name, "ru"));
+      .map((member) => member.userId),
+  );
+}
+
+function absenceMinutesForDay(
+  absences: ResourceAbsence[],
+  date: IsoDate,
+  dailyCapacity?: number,
+): number {
+  if (dailyCapacity === undefined) return 0;
+  const unavailable = absences.reduce((total, absence) => {
+    if (absence.startDate > date || absence.endDate < date) return total;
+    return total + (absence.unavailableMinutesPerDay ?? dailyCapacity);
+  }, 0);
+  return Math.min(dailyCapacity, unavailable);
 }
 
 export function getScopedModeMinutes(
@@ -340,294 +305,287 @@ export function buildScopedResourcePlanningModel(
   rangeWeeks: ResourceRangeWeeks = 1,
 ): ScopedResourcePlanningModel {
   const days = getResourcePeriod(anchorDate, rangeWeeks);
+  const weekStart = days[0]!.date;
+  const weekEnd = days.at(-1)!.date;
   const visibleDates = new Set(days.map((day) => day.date));
-  const projectById = new Map(
-    state.projects.map((project) => [project.id, project]),
-  );
-  const project =
-    scope.kind === "PROJECT" ? projectById.get(scope.projectId) : undefined;
-  const workspaceId =
-    scope.kind === "PROJECT" ? project?.workspaceId : scope.workspaceId;
-  const activeProjects = state.projects.filter(
-    (candidate) =>
-      !candidate.archivedAt &&
-      candidate.status !== "ARCHIVED" &&
-      candidate.status !== "COMPLETED" &&
-      candidate.workspaceId === workspaceId,
-  );
-  const selectedProjectIds =
-    scope.kind === "PROJECT"
-      ? new Set([scope.projectId])
-      : scope.projectIds && scope.projectIds.length > 0
-        ? new Set(scope.projectIds)
-        : new Set(activeProjects.map((candidate) => candidate.id));
-  const projects =
-    scope.kind === "PROJECT"
-      ? project && !project.archivedAt
-        ? [project]
-        : []
-      : activeProjects.filter((candidate) =>
-          selectedProjectIds.has(candidate.id),
-        );
-  const visibleProjectIds = new Set(projects.map((candidate) => candidate.id));
-  const committedProjectIds = new Set(
-    activeProjects.map((candidate) => candidate.id),
-  );
-  if (scope.kind === "PROJECT" && project && !project.archivedAt) {
-    committedProjectIds.add(project.id);
+  const projectById = new Map(state.projects.map((project) => [project.id, project]));
+  const workItemById = new Map(state.workItems.map((item) => [item.id, item]));
+  const statusById = new Map(state.workflowStatuses.map((status) => [status.id, status]));
+  const workspaceId = getWorkspaceId(state, scope);
+  const project = scope.kind === "PROJECT" ? projectById.get(scope.projectId) : undefined;
+  if (!workspaceId) {
+    return {
+      scope,
+      projects: [],
+      weekStart,
+      weekEnd,
+      rangeWeeks,
+      days,
+      rows: [],
+      pool: [],
+      totals: {
+        absenceMinutes: 0,
+        confirmedMinutes: 0,
+        tentativeMinutes: 0,
+        scopeTentativeMinutes: 0,
+        plannedMinutes: 0,
+        scopePlannedMinutes: 0,
+        externalPlannedMinutes: 0,
+        actualMinutes: 0,
+        scopeActualMinutes: 0,
+        configuredPeople: 0,
+        overloadedPeople: 0,
+        activeProjects: 0,
+      },
+    };
   }
-  const statusById = new Map(
-    state.workflowStatuses.map((status) => [status.id, status]),
+
+  const allProjects = activeWorkspaceProjects(state, workspaceId);
+  const workspaceProjectIds = new Set(allProjects.map((candidate) => candidate.id));
+  const requestedProjectIds =
+    scope.kind === "PROJECT"
+      ? [scope.projectId]
+      : scope.projectIds?.length
+        ? scope.projectIds
+        : allProjects.map((candidate) => candidate.id);
+  const visibleProjectIds = new Set(
+    requestedProjectIds.filter((projectId) => workspaceProjectIds.has(projectId)),
   );
-  const isOpen = (workItem: WorkItem) =>
-    !workItem.archivedAt &&
-    statusById.get(workItem.statusId)?.category !== "DONE";
-  const scopeItems = state.workItems.filter((workItem) =>
-    visibleProjectIds.has(workItem.projectId),
+  const projects = allProjects.filter((candidate) => visibleProjectIds.has(candidate.id));
+  const workspaceBookings = state.resourceBookings.filter(
+    (booking) =>
+      booking.workspaceId === workspaceId &&
+      workspaceProjectIds.has(booking.projectId) &&
+      isBookingInPeriod(booking, weekStart, weekEnd) &&
+      (!booking.workItemId || (() => {
+        const linkedItem = workItemById.get(booking.workItemId);
+        return Boolean(
+          linkedItem &&
+          !linkedItem.archivedAt &&
+          statusById.get(linkedItem.statusId)?.category !== "DONE",
+        );
+      })()),
   );
-  const committedItems = state.workItems.filter((workItem) =>
-    committedProjectIds.has(workItem.projectId),
+  const scopeBookings = workspaceBookings.filter((booking) =>
+    visibleProjectIds.has(booking.projectId),
   );
-  const visibleItems = scopeItems.filter(isOpen);
-  const openCommittedItems = committedItems.filter(isOpen);
-  const scopePlannedItems = visibleItems.filter(
-    (workItem) => workItem.planningBucket !== "BACKLOG",
-  );
-  const committedPlannedItems = openCommittedItems.filter(
-    (workItem) => workItem.planningBucket !== "BACKLOG",
-  );
-  const visibleItemIds = new Set(scopeItems.map((workItem) => workItem.id));
-  const committedItemIds = new Set(
-    committedItems.map((workItem) => workItem.id),
-  );
-  const schedulableUserIds = workspaceId
-    ? getSchedulableUserIds(state, workspaceId)
-    : new Set<EntityId>();
-  const plannedByUserAndDate = new Map<string, number>();
-  const scopePlannedByUserAndDate = new Map<string, number>();
-  const actualByUserAndDate = new Map<string, number>();
-  const scopeActualByUserAndDate = new Map<string, number>();
-  addAllocationsToMap(plannedByUserAndDate, committedPlannedItems);
-  addAllocationsToMap(scopePlannedByUserAndDate, scopePlannedItems);
-  addWorklogsToMap(
-    actualByUserAndDate,
-    state,
-    committedItemIds,
-    visibleDates,
-  );
-  addWorklogsToMap(
-    scopeActualByUserAndDate,
-    state,
-    visibleItemIds,
-    visibleDates,
+  const workspaceAbsences = state.resourceAbsences.filter(
+    (absence) =>
+      absence.workspaceId === workspaceId &&
+      isAbsenceInPeriod(absence, weekStart, weekEnd),
   );
 
-  const rows = getScopeUsers(
-    state,
-    scope,
-    project,
-    scope.kind === "WORKSPACE"
-      ? committedPlannedItems
-      : scopePlannedItems,
-    scope.kind === "WORKSPACE" ? committedItemIds : visibleItemIds,
-    visibleDates,
-  ).map<ScopedResourceRow>((user) => {
-    const schedulable = schedulableUserIds.has(user.id);
-    const dailyCapacity = schedulable
-      ? user.capacityMinutesPerDay
-      : undefined;
-    const rowDays = days.map<ScopedResourceDayMetrics>((day) => {
-      const plannedMinutes =
-        plannedByUserAndDate.get(`${user.id}:${day.date}`) ?? 0;
-      const scopePlannedMinutes =
-        scopePlannedByUserAndDate.get(`${user.id}:${day.date}`) ?? 0;
-      const actualMinutes =
-        actualByUserAndDate.get(`${user.id}:${day.date}`) ?? 0;
-      const scopeActualMinutes =
-        scopeActualByUserAndDate.get(`${user.id}:${day.date}`) ?? 0;
-      const hasPositiveCapacity =
-        dailyCapacity !== undefined && dailyCapacity > 0;
+  const workspaceConfirmed = new Map<string, number>();
+  const workspaceTentative = new Map<string, number>();
+  const scopeConfirmed = new Map<string, number>();
+  const scopeTentative = new Map<string, number>();
+  addBookingsToMap(workspaceBookings, workspaceConfirmed, workspaceTentative);
+  addBookingsToMap(scopeBookings, scopeConfirmed, scopeTentative);
 
+  const workspaceItemIds = new Set(
+    state.workItems
+      .filter((item) => workspaceProjectIds.has(item.projectId))
+      .map((item) => item.id),
+  );
+  const scopeItemIds = new Set(
+    state.workItems
+      .filter((item) => visibleProjectIds.has(item.projectId))
+      .map((item) => item.id),
+  );
+  const actual = new Map<string, number>();
+  const scopeActual = new Map<string, number>();
+  addWorklogsToMap(actual, state, workspaceItemIds, visibleDates);
+  addWorklogsToMap(scopeActual, state, scopeItemIds, visibleDates);
+
+  const schedulableIds = getSchedulableUserIds(state, workspaceId);
+  const visibleUserIds = new Set<EntityId>(schedulableIds);
+  for (const booking of workspaceBookings) visibleUserIds.add(booking.userId);
+  for (const absence of workspaceAbsences) visibleUserIds.add(absence.userId);
+  for (const worklog of state.worklogs) {
+    if (workspaceItemIds.has(worklog.workItemId) && visibleDates.has(worklog.workDate)) {
+      visibleUserIds.add(worklog.authorId);
+    }
+  }
+
+  const rows = state.users
+    .filter((user) => visibleUserIds.has(user.id))
+    .toSorted((left, right) => left.displayName.localeCompare(right.displayName, "ru"))
+    .map<ScopedResourceRow>((user) => {
+      const schedulable = schedulableIds.has(user.id);
+      const dailyCapacity = schedulable ? user.capacityMinutesPerDay : undefined;
+      const absences = workspaceAbsences.filter((absence) => absence.userId === user.id);
+      const rowDays = days.map<ScopedResourceDayMetrics>((day) => {
+        const key = `${user.id}:${day.date}`;
+        const confirmedMinutes = workspaceConfirmed.get(key) ?? 0;
+        const tentativeMinutes = workspaceTentative.get(key) ?? 0;
+        const scopeConfirmedMinutes = scopeConfirmed.get(key) ?? 0;
+        const scopeTentativeMinutes = scopeTentative.get(key) ?? 0;
+        // Tentative bookings remain visible and reserve task scope, but do not
+        // consume confirmed capacity until a manager confirms them.
+        const plannedMinutes = confirmedMinutes;
+        const scopePlannedMinutes = scopeConfirmedMinutes;
+        const absenceMinutes = absenceMinutesForDay(absences, day.date, dailyCapacity);
+        const capacityMinutes =
+          dailyCapacity === undefined ? undefined : Math.max(0, dailyCapacity - absenceMinutes);
+        const actualMinutes = actual.get(key) ?? 0;
+        const hasCapacity = capacityMinutes !== undefined && capacityMinutes > 0;
+        return {
+          date: day.date,
+          baseCapacityMinutes: dailyCapacity,
+          absenceMinutes,
+          capacityMinutes,
+          confirmedMinutes,
+          tentativeMinutes,
+          plannedMinutes,
+          scopeConfirmedMinutes,
+          scopeTentativeMinutes,
+          scopePlannedMinutes,
+          externalPlannedMinutes: Math.max(0, plannedMinutes - scopePlannedMinutes),
+          actualMinutes,
+          scopeActualMinutes: scopeActual.get(key) ?? 0,
+          availableMinutes:
+            capacityMinutes === undefined ? undefined : capacityMinutes - plannedMinutes,
+          plannedUtilizationPercent: hasCapacity
+            ? Math.round((plannedMinutes / capacityMinutes) * 100)
+            : undefined,
+          actualUtilizationPercent: hasCapacity
+            ? Math.round((actualMinutes / capacityMinutes) * 100)
+            : undefined,
+          level: getResourceLoadLevel(plannedMinutes, capacityMinutes),
+        };
+      });
+      const allocations = mapAllocations(
+        scopeBookings,
+        user.id,
+        days,
+        projectById,
+        workItemById,
+      );
+      const projectsForUser = [
+        ...new Set(
+          workspaceBookings
+            .filter((booking) => booking.userId === user.id)
+            .map((booking) => booking.projectId),
+        ),
+      ].flatMap((projectId) => {
+        const candidate = projectById.get(projectId);
+        return candidate ? [candidate] : [];
+      });
+      const sum = (selector: (day: ScopedResourceDayMetrics) => number) =>
+        rowDays.reduce((total, day) => total + selector(day), 0);
+      const configured = rowDays.some((day) => day.baseCapacityMinutes !== undefined);
+      const baseCapacityMinutes = configured ? sum((day) => day.baseCapacityMinutes ?? 0) : undefined;
+      const capacityMinutes = configured ? sum((day) => day.capacityMinutes ?? 0) : undefined;
+      const confirmedMinutes = sum((day) => day.confirmedMinutes);
+      const tentativeMinutes = sum((day) => day.tentativeMinutes);
+      const scopeTentativeMinutes = sum((day) => day.scopeTentativeMinutes);
+      const plannedMinutes = confirmedMinutes;
+      const scopePlannedMinutes = sum((day) => day.scopePlannedMinutes);
+      const actualMinutes = sum((day) => day.actualMinutes);
       return {
-        date: day.date,
-        capacityMinutes: dailyCapacity,
+        user,
+        days: rowDays,
+        allocations,
+        absences,
+        projects: projectsForUser,
+        laneCount: Math.max(allocations.reduce((max, item) => Math.max(max, item.lane + 1), 0), 1),
+        baseCapacityMinutes,
+        absenceMinutes: sum((day) => day.absenceMinutes),
+        capacityMinutes,
+        confirmedMinutes,
+        tentativeMinutes,
+        scopeTentativeMinutes,
         plannedMinutes,
         scopePlannedMinutes,
         externalPlannedMinutes: Math.max(0, plannedMinutes - scopePlannedMinutes),
         actualMinutes,
-        scopeActualMinutes,
-        availableMinutes:
-          dailyCapacity === undefined
-            ? undefined
-            : dailyCapacity - plannedMinutes,
-        plannedUtilizationPercent: hasPositiveCapacity
-          ? Math.round((plannedMinutes / dailyCapacity) * 100)
-          : undefined,
-        actualUtilizationPercent: hasPositiveCapacity
-          ? Math.round((actualMinutes / dailyCapacity) * 100)
-          : undefined,
-        level: loadLevel(plannedMinutes, dailyCapacity),
+        scopeActualMinutes: sum((day) => day.scopeActualMinutes),
+        availableMinutes: capacityMinutes === undefined ? undefined : capacityMinutes - plannedMinutes,
+        utilizationPercent:
+          capacityMinutes !== undefined && capacityMinutes > 0
+            ? Math.round((plannedMinutes / capacityMinutes) * 100)
+            : undefined,
+        overloaded: rowDays.some((day) => day.level === "OVERLOADED"),
+        schedulable,
       };
     });
-    const allocations = mapAllocations(
-      scopePlannedItems,
-      user.id,
-      days,
-      projectById,
-    );
-    const capacityMinutes =
-      dailyCapacity === undefined ? undefined : dailyCapacity * days.length;
-    const plannedMinutes = rowDays.reduce(
-      (total, day) => total + day.plannedMinutes,
-      0,
-    );
-    const scopePlannedMinutes = rowDays.reduce(
-      (total, day) => total + day.scopePlannedMinutes,
-      0,
-    );
-    const actualMinutes = rowDays.reduce(
-      (total, day) => total + day.actualMinutes,
-      0,
-    );
-    const scopeActualMinutes = rowDays.reduce(
-      (total, day) => total + day.scopeActualMinutes,
-      0,
-    );
-    const overloaded = rowDays.some((day) => day.level === "OVERLOADED");
 
-    return {
-      user,
-      days: rowDays,
-      allocations,
-      projects: rowProjects(
-        committedPlannedItems,
-        user.id,
-        visibleDates,
-        projectById,
-      ),
-      laneCount: Math.max(
-        allocations.reduce(
-          (maximum, allocation) => Math.max(maximum, allocation.lane + 1),
-          0,
-        ),
-        1,
-      ),
-      capacityMinutes,
-      plannedMinutes,
-      scopePlannedMinutes,
-      externalPlannedMinutes: Math.max(0, plannedMinutes - scopePlannedMinutes),
-      actualMinutes,
-      scopeActualMinutes,
-      availableMinutes:
-        capacityMinutes === undefined
-          ? undefined
-          : capacityMinutes - plannedMinutes,
-      utilizationPercent:
-        capacityMinutes !== undefined && capacityMinutes > 0
-          ? Math.round((plannedMinutes / capacityMinutes) * 100)
-          : undefined,
-      overloaded,
-      schedulable,
-    };
-  });
-
-  const pool = visibleItems
+  const allBookingsByWorkItem = new Map<EntityId, number>();
+  for (const booking of state.resourceBookings) {
+    if (!booking.workItemId) continue;
+    allBookingsByWorkItem.set(
+      booking.workItemId,
+      (allBookingsByWorkItem.get(booking.workItemId) ?? 0) + booking.totalMinutes,
+    );
+  }
+  const pool = state.workItems
     .filter(
-      (workItem) =>
-        workItem.planningBucket === "BACKLOG" ||
-        !workItem.assigneeId ||
-        !workItem.startDate ||
-        !workItem.dueDate ||
-        hasMissingEstimate(workItem),
+      (item) =>
+        visibleProjectIds.has(item.projectId) &&
+        !item.archivedAt &&
+        statusById.get(item.statusId)?.category !== "DONE",
     )
     .flatMap<ScopedResourcePoolItem>((workItem) => {
       const itemProject = projectById.get(workItem.projectId);
-      return itemProject
-        ? [
-            {
-              workItem,
-              project: itemProject,
-              key: `${itemProject.key}-${workItem.sequence}`,
-              isBacklog: workItem.planningBucket === "BACKLOG",
-              missingAssignee: !workItem.assigneeId,
-              missingDates: !workItem.startDate || !workItem.dueDate,
-              missingEstimate: hasMissingEstimate(workItem),
-            },
-          ]
-        : [];
+      if (!itemProject) return [];
+      const estimateMinutes = getWorkItemEstimate(workItem);
+      const bookedMinutes = allBookingsByWorkItem.get(workItem.id) ?? 0;
+      const remainingMinutes =
+        estimateMinutes === undefined ? undefined : Math.max(0, estimateMinutes - bookedMinutes);
+      if (remainingMinutes === 0) return [];
+      return [{
+        workItem,
+        project: itemProject,
+        key: `${itemProject.key}-${workItem.sequence}`,
+        estimateMinutes,
+        bookedMinutes,
+        remainingMinutes,
+        missingEstimate: estimateMinutes === undefined,
+      }];
     })
-    .toSorted((left, right) => {
-      const incompleteDelta =
-        Number(
-          right.missingAssignee || right.missingDates || right.missingEstimate,
-        ) -
-        Number(
-          left.missingAssignee || left.missingDates || left.missingEstimate,
-        );
-      return (
-        incompleteDelta ||
-        (left.workItem.dueDate ?? "9999-12-31").localeCompare(
-          right.workItem.dueDate ?? "9999-12-31",
-        ) ||
-        left.key.localeCompare(right.key)
-      );
-    });
+    .toSorted(
+      (left, right) =>
+        Number(right.missingEstimate) - Number(left.missingEstimate) ||
+        (right.remainingMinutes ?? 0) - (left.remainingMinutes ?? 0) ||
+        left.key.localeCompare(right.key),
+    );
 
-  const capacityRows = rows.filter(
-    (row): row is ScopedResourceRow & {
-      capacityMinutes: number;
-      availableMinutes: number;
-    } =>
-      row.capacityMinutes !== undefined && row.availableMinutes !== undefined,
-  );
-  const capacityMinutes =
-    capacityRows.length === 0
-      ? undefined
-      : capacityRows.reduce((total, row) => total + row.capacityMinutes, 0);
-  const availableMinutes =
-    capacityRows.length === 0
-      ? undefined
-      : capacityRows.reduce((total, row) => total + row.availableMinutes, 0);
-  const plannedMinutes = rows.reduce(
-    (total, row) => total + row.plannedMinutes,
-    0,
-  );
-  const scopePlannedMinutes = rows.reduce(
-    (total, row) => total + row.scopePlannedMinutes,
-    0,
-  );
-  const actualMinutes = rows.reduce(
-    (total, row) => total + row.actualMinutes,
-    0,
-  );
-  const scopeActualMinutes = rows.reduce(
-    (total, row) => total + row.scopeActualMinutes,
-    0,
-  );
-
+  const configuredRows = rows.filter((row) => row.capacityMinutes !== undefined);
+  const sumRows = (selector: (row: ScopedResourceRow) => number) =>
+    rows.reduce((total, row) => total + selector(row), 0);
+  const capacityMinutes = configuredRows.length
+    ? configuredRows.reduce((total, row) => total + (row.capacityMinutes ?? 0), 0)
+    : undefined;
   return {
     scope,
     ...(project ? { project } : {}),
     projects,
-    weekStart: days[0].date,
-    weekEnd: days[days.length - 1].date,
+    weekStart,
+    weekEnd,
     rangeWeeks,
     days,
     rows,
     pool,
     totals: {
+      baseCapacityMinutes: configuredRows.length
+        ? configuredRows.reduce((total, row) => total + (row.baseCapacityMinutes ?? 0), 0)
+        : undefined,
+      absenceMinutes: sumRows((row) => row.absenceMinutes),
       capacityMinutes,
-      plannedMinutes,
-      scopePlannedMinutes,
-      externalPlannedMinutes: Math.max(0, plannedMinutes - scopePlannedMinutes),
-      actualMinutes,
-      scopeActualMinutes,
-      availableMinutes,
-      configuredPeople: capacityRows.length,
-      overloadedPeople: capacityRows.reduce(
-        (total, row) => total + Number(row.overloaded),
-        0,
-      ),
+      confirmedMinutes: sumRows((row) => row.confirmedMinutes),
+      tentativeMinutes: sumRows((row) => row.tentativeMinutes),
+      scopeTentativeMinutes: sumRows((row) => row.scopeTentativeMinutes),
+      plannedMinutes: sumRows((row) => row.plannedMinutes),
+      scopePlannedMinutes: sumRows((row) => row.scopePlannedMinutes),
+      externalPlannedMinutes: sumRows((row) => row.externalPlannedMinutes),
+      actualMinutes: sumRows((row) => row.actualMinutes),
+      scopeActualMinutes: sumRows((row) => row.scopeActualMinutes),
+      availableMinutes:
+        capacityMinutes === undefined
+          ? undefined
+          : capacityMinutes - sumRows((row) => row.plannedMinutes),
+      configuredPeople: configuredRows.length,
+      overloadedPeople: rows.filter((row) => row.overloaded).length,
       activeProjects: projects.length,
     },
   };

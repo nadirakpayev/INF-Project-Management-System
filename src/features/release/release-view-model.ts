@@ -56,6 +56,12 @@ const ACTIVITY_LABELS: Record<ActivityEvent["eventType"], string> = {
   USER_UPDATED: "обновил профиль пользователя",
   USER_ROLE_CHANGED: "изменил роль пользователя",
   USER_STATUS_CHANGED: "изменил статус пользователя",
+  RESOURCE_BOOKING_CREATED: "добавил бронирование ресурса",
+  RESOURCE_BOOKING_UPDATED: "изменил бронирование ресурса",
+  RESOURCE_BOOKING_DELETED: "удалил бронирование ресурса",
+  RESOURCE_ABSENCE_CREATED: "добавил отсутствие",
+  RESOURCE_ABSENCE_UPDATED: "изменил отсутствие",
+  RESOURCE_ABSENCE_DELETED: "удалил отсутствие",
 };
 
 const SHORT_DATE_FORMATTER = new Intl.DateTimeFormat("ru-RU", {

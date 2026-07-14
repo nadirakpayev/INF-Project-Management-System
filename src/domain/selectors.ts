@@ -6,6 +6,8 @@ import type {
   EntityId,
   Project,
   ProjectStage,
+  ResourceAbsence,
+  ResourceBooking,
   WorkItem,
   WorkItemType,
   Worklog,
@@ -46,6 +48,15 @@ export function getActivityWorkItemId(
   if (event.entityType === "WORKLOG") {
     return (
       state.worklogs.find((worklog) => worklog.id === event.entityId)?.workItemId ??
+      activityEntityId(event.metadata, "workItemId") ??
+      activityEntityId(event.after, "workItemId") ??
+      activityEntityId(event.before, "workItemId")
+    );
+  }
+  if (event.entityType === "RESOURCE_BOOKING") {
+    return (
+      state.resourceBookings.find((booking) => booking.id === event.entityId)
+        ?.workItemId ??
       activityEntityId(event.metadata, "workItemId") ??
       activityEntityId(event.after, "workItemId") ??
       activityEntityId(event.before, "workItemId")
@@ -102,6 +113,50 @@ export function getWorklogOrThrow(
     });
   }
   return worklog;
+}
+
+export function getResourceBookingOrThrow(
+  state: DomainState,
+  bookingId: EntityId,
+): ResourceBooking {
+  const booking = state.resourceBookings.find(
+    (candidate) => candidate.id === bookingId,
+  );
+  if (!booking) {
+    throw new DomainError("NOT_FOUND", "Бронирование ресурса не найдено.", {
+      bookingId,
+    });
+  }
+  return booking;
+}
+
+export function getResourceAbsenceOrThrow(
+  state: DomainState,
+  absenceId: EntityId,
+): ResourceAbsence {
+  const absence = state.resourceAbsences.find(
+    (candidate) => candidate.id === absenceId,
+  );
+  if (!absence) {
+    throw new DomainError("NOT_FOUND", "Отсутствие ресурса не найдено.", {
+      absenceId,
+    });
+  }
+  return absence;
+}
+
+/** Tentative reservations stay visible but never consume confirmed capacity. */
+export function getCapacityResourceBookings(
+  state: DomainState,
+  workspaceId: EntityId,
+  userId?: EntityId,
+): ResourceBooking[] {
+  return state.resourceBookings.filter(
+    (booking) =>
+      booking.workspaceId === workspaceId &&
+      booking.status === "CONFIRMED" &&
+      (userId === undefined || booking.userId === userId),
+  );
 }
 
 export function getActiveTimerForUser(

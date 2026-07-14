@@ -113,9 +113,9 @@ assert_response_contains /projects/SMOKE/board '<div id="root"></div>'
 assert_response_contains '/browse/SMOKE-1?view=panel' '<div id="root"></div>'
 assert_response_contains /api/health/live '"status":"live"'
 assert_response_contains /api/health/ready '"status":"ready"'
-assert_response_contains /api/health/live '"version":"0.12.0"'
-assert_response_contains /api/health/ready '"version":"0.12.0"'
-assert_response_contains /api/state '"schemaVersion":3'
+assert_response_contains /api/health/live '"version":"0.13.0"'
+assert_response_contains /api/health/ready '"version":"0.13.0"'
+assert_response_contains /api/state '"schemaVersion":4'
 
 assert_response_header_contains / X-Content-Type-Options nosniff
 assert_response_header_contains / Referrer-Policy same-origin

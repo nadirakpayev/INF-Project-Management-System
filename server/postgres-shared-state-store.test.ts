@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createSeedState } from "../src/data/seed";
+import { createSeedState, SEED_IDS } from "../src/data/seed";
+import { applyDomainCommand } from "../src/domain/commands";
+import type { StateMutationRequest } from "./shared-state-store";
 
 interface FakeRow {
   revision: number;
@@ -13,6 +15,10 @@ const fakeDb = vi.hoisted(() => ({
   row: undefined as FakeRow | undefined,
   clientSql: [] as string[],
   poolSql: [] as string[],
+  receipts: new Map<
+    string,
+    { request_hash: string; result_revision: number }
+  >(),
 }));
 
 vi.mock("pg", () => {
@@ -26,6 +32,21 @@ vi.mock("pg", () => {
     ) {
       return { rows: fakeDb.row ? [structuredClone(fakeDb.row)] : [] };
     }
+    if (
+      normalized.startsWith(
+        "select request_hash, result_revision from inf_command_receipts",
+      )
+    ) {
+      const receipt = fakeDb.receipts.get(params?.[0] as string);
+      return { rows: receipt ? [structuredClone(receipt)] : [] };
+    }
+    if (normalized.startsWith("insert into inf_command_receipts")) {
+      fakeDb.receipts.set(params?.[0] as string, {
+        request_hash: params?.[1] as string,
+        result_revision: params?.[2] as number,
+      });
+      return { rows: [] };
+    }
     if (normalized.startsWith("update inf_shared_state")) {
       if (!fakeDb.row) throw new Error("missing fake row");
       fakeDb.row = {
@@ -34,7 +55,11 @@ vi.mock("pg", () => {
         state: JSON.parse(params?.[2] as string),
         updated_at: "2026-07-14T12:00:01.000Z",
       };
-      return { rows: [] };
+      return {
+        rows: normalized.includes("returning")
+          ? [structuredClone(fakeDb.row)]
+          : [],
+      };
     }
     return { rows: [] };
   };
@@ -66,16 +91,62 @@ describe("PostgresSharedStateStore schema migration", () => {
   beforeEach(() => {
     fakeDb.clientSql = [];
     fakeDb.poolSql = [];
+    fakeDb.receipts.clear();
   });
 
-  it("locks and migrates the primary v2 JSON row with exactly one revision increment", async () => {
+  it("stores and replays a no-op receipt without updating the shared row", async () => {
+    fakeDb.row = {
+      revision: 13,
+      schema_version: 4,
+      state: seed(),
+      updated_at: "2026-07-14T11:00:00.000Z",
+    };
+    const booking = (fakeDb.row.state as ReturnType<typeof seed>)
+      .resourceBookings[0];
+    let applyCount = 0;
+    const request: StateMutationRequest = {
+      requestId: "request-noop-resource-booking",
+      requestHash: "a".repeat(64),
+      expectedRevision: 13,
+      apply: (state) => {
+        applyCount += 1;
+        return applyDomainCommand(state, {
+          type: "UPDATE_RESOURCE_BOOKING",
+          actorId: SEED_IDS.users.alina,
+          bookingId: booking.id,
+          input: { totalMinutes: booking.totalMinutes },
+        });
+      },
+    };
+    const store = new PostgresSharedStateStore({
+      connectionString: "postgresql://test:test@localhost/test",
+    });
+
+    const applied = await store.applyMutation(request);
+    const replayed = await store.applyMutation(request);
+
+    expect(applied).toMatchObject({ kind: "applied", snapshot: { revision: 13 } });
+    expect(applied.snapshot.updatedAt).toBe("2026-07-14T11:00:00.000Z");
+    expect(replayed).toMatchObject({ kind: "replayed", snapshot: { revision: 13 } });
+    expect(applyCount).toBe(1);
+    expect(fakeDb.receipts.get(request.requestId)).toEqual({
+      request_hash: request.requestHash,
+      result_revision: 13,
+    });
+    expect(
+      fakeDb.clientSql.filter((sql) => sql.startsWith("update inf_shared_state")),
+    ).toHaveLength(0);
+    await store.close();
+  });
+
+  it("locks and migrates the primary v3 JSON row with exactly one revision increment", async () => {
     const legacy = structuredClone(seed()) as unknown as Record<string, unknown>;
-    legacy.schemaVersion = 2;
-    delete legacy.savedWorkItemViews;
-    delete legacy.savedViewFavorites;
+    legacy.schemaVersion = 3;
+    delete legacy.resourceBookings;
+    delete legacy.resourceAbsences;
     fakeDb.row = {
       revision: 7,
-      schema_version: 2,
+      schema_version: 3,
       state: legacy,
       updated_at: "2026-07-14T11:00:00.000Z",
     };
@@ -85,12 +156,16 @@ describe("PostgresSharedStateStore schema migration", () => {
 
     await store.initialize(seed());
 
-    expect(fakeDb.row).toMatchObject({ revision: 8, schema_version: 3 });
+    expect(fakeDb.row).toMatchObject({ revision: 8, schema_version: 4 });
     expect(fakeDb.row?.state).toMatchObject({
-      schemaVersion: 3,
-      savedWorkItemViews: [],
-      savedViewFavorites: [],
+      schemaVersion: 4,
+      resourceAbsences: [],
     });
+    expect(
+      (fakeDb.row?.state as ReturnType<typeof seed>).resourceBookings.find(
+        (booking) => booking.workItemId === "work-item-pm-3",
+      )?.id,
+    ).toBe("resource-booking-migrated-work-item-pm-3");
     expect(
       fakeDb.clientSql.filter((sql) => sql.startsWith("update inf_shared_state")),
     ).toHaveLength(1);
@@ -106,7 +181,7 @@ describe("PostgresSharedStateStore schema migration", () => {
   it("does not increment the revision when the primary row is already current", async () => {
     fakeDb.row = {
       revision: 11,
-      schema_version: 3,
+      schema_version: 4,
       state: seed(),
       updated_at: "2026-07-14T11:00:00.000Z",
     };
@@ -127,7 +202,7 @@ describe("PostgresSharedStateStore schema migration", () => {
     const current = seed();
     fakeDb.row = {
       revision: 4,
-      schema_version: 2,
+      schema_version: 3,
       state: current,
       updated_at: "2026-07-14T11:00:00.000Z",
     };
