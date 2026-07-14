@@ -1,4 +1,4 @@
-export const DOMAIN_SCHEMA_VERSION = 5 as const;
+export const DOMAIN_SCHEMA_VERSION = 6 as const;
 export const MAX_SAVED_VIEW_CONDITIONS = 20;
 export const MAX_SAVED_VIEW_CONFIGURATION_ENCODED_LENGTH = 5_500;
 export const MAX_SAVED_VIEW_FILTER_VALUES = 100;
@@ -113,6 +113,21 @@ export const MAX_WORK_ITEM_APPROVERS = 10;
 export const MAX_APPROVAL_RESPONSE_COMMENT_LENGTH = 2_000;
 export const MAX_PROJECT_DECISION_TITLE_LENGTH = 200;
 export const MAX_PROJECT_DECISION_DESCRIPTION_LENGTH = 10_000;
+export const MAX_CLIENT_COMPANY_NAME_LENGTH = 200;
+export const MAX_BUDGET_SERVICE_NAME_LENGTH = 200;
+/** Keeps aggregate calculations within Number.MAX_SAFE_INTEGER. */
+export const MAX_MONEY_MINOR_UNITS = 9_000_000_000_000;
+export const MAX_RATE_MINOR_PER_HOUR = 1_000_000_000;
+export const MAX_CLIENT_COMPANIES_PER_WORKSPACE = 1_000;
+export const MAX_PROJECT_BUDGETS_PER_WORKSPACE = 1_000;
+export const MAX_BUDGET_SERVICES_PER_PROJECT_BUDGET = 100;
+
+export const CURRENCY_CODES = ["KZT", "USD", "EUR"] as const;
+export const BILLING_MODELS = [
+  "FIXED",
+  "TIME_AND_MATERIALS",
+  "NON_BILLABLE",
+] as const;
 
 export const WORK_ITEM_APPROVAL_STATUSES = [
   "PENDING",
@@ -139,6 +154,8 @@ export type WorkItemApprovalDecision =
   (typeof WORK_ITEM_APPROVAL_DECISIONS)[number];
 export type ProjectDecisionStatus =
   (typeof PROJECT_DECISION_STATUSES)[number];
+export type CurrencyCode = (typeof CURRENCY_CODES)[number];
+export type BillingModel = (typeof BILLING_MODELS)[number];
 
 export type SavedWorkItemViewLocation =
   | { type: "WORKSPACE" }
@@ -209,6 +226,29 @@ export interface Project extends BaseEntity {
   targetDate?: IsoDate;
   color?: string;
   nextWorkItemSequence?: number;
+  archivedAt?: IsoDateTime;
+}
+
+export interface ClientCompany extends BaseEntity {
+  workspaceId: EntityId;
+  name: string;
+  archivedAt?: IsoDateTime;
+}
+
+export interface ProjectBudget extends BaseEntity {
+  projectId: EntityId;
+  clientCompanyId?: EntityId;
+  currencyCode: CurrencyCode;
+  budgetMinor: number;
+}
+
+export interface BudgetService extends BaseEntity {
+  projectBudgetId: EntityId;
+  name: string;
+  billingModel: BillingModel;
+  budgetMinor?: number;
+  billableRateMinorPerHour?: number;
+  costRateMinorPerHour: number;
   archivedAt?: IsoDateTime;
 }
 
@@ -289,6 +329,7 @@ export interface WorkItem extends BaseEntity {
   previousKeys?: string[];
   parentId?: EntityId;
   directStageId?: EntityId;
+  budgetServiceId?: EntityId;
   completedAt?: IsoDateTime;
   archivedAt?: IsoDateTime;
 }
@@ -309,10 +350,17 @@ export interface CommentMention {
 
 export interface Worklog extends BaseEntity {
   workItemId: EntityId;
+  /** Historical project attribution; MOVE_WORK_ITEM never rewrites it. */
+  projectId: EntityId;
   authorId: EntityId;
   workDate: IsoDate;
   durationMinutes: number;
   description?: string;
+  budgetServiceId?: EntityId;
+  billingModelSnapshot?: BillingModel;
+  currencyCodeSnapshot?: CurrencyCode;
+  billableRateMinorPerHourSnapshot?: number;
+  costRateMinorPerHourSnapshot?: number;
 }
 
 export interface ActiveTimer {
@@ -342,6 +390,7 @@ export interface ResourceBooking extends BaseEntity {
   projectId: EntityId;
   userId: EntityId;
   workItemId?: EntityId;
+  budgetServiceId?: EntityId;
   title?: string;
   startDate: IsoDate;
   endDate: IsoDate;
@@ -424,6 +473,7 @@ export interface Notification extends BaseEntity {
 export type ActivityEntityType =
   | "USER"
   | "PROJECT"
+  | "CLIENT_COMPANY"
   | "STAGE"
   | "WORK_ITEM"
   | "COMMENT"
@@ -485,6 +535,9 @@ export interface DomainState {
   teams: Team[];
   teamMembers: TeamMember[];
   projects: Project[];
+  clientCompanies: ClientCompany[];
+  projectBudgets: ProjectBudget[];
+  budgetServices: BudgetService[];
   stages: ProjectStage[];
   workItemTypes: WorkItemType[];
   workItemTypeSchemes: WorkItemTypeScheme[];

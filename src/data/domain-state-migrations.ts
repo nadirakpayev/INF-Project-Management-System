@@ -167,6 +167,39 @@ function migrateV4ToV5(state: MutableState): MutableState {
   };
 }
 
+function migrateV5ToV6(state: MutableState): MutableState {
+  const workItems = Array.isArray(state.workItems)
+    ? state.workItems.filter(isRecord)
+    : [];
+  const projectIdByWorkItemId = new Map(
+    workItems
+      .filter(
+        (workItem) =>
+          typeof workItem.id === "string" &&
+          typeof workItem.projectId === "string",
+      )
+      .map((workItem) => [workItem.id as string, workItem.projectId as string]),
+  );
+  const worklogs = Array.isArray(state.worklogs)
+    ? state.worklogs.map((value) => {
+        if (!isRecord(value) || typeof value.workItemId !== "string") {
+          return value;
+        }
+        const projectId = projectIdByWorkItemId.get(value.workItemId);
+        return projectId === undefined ? value : { ...value, projectId };
+      })
+    : [];
+
+  return {
+    ...state,
+    schemaVersion: 6,
+    worklogs,
+    clientCompanies: [],
+    projectBudgets: [],
+    budgetServices: [],
+  };
+}
+
 /**
  * Applies every domain migration in order. The input is cloned, so callers may
  * safely retain an untouched snapshot for recovery or audit purposes.
@@ -195,6 +228,9 @@ export function migrateDomainState(candidate: unknown): DomainStateMigrationResu
         break;
       case 4:
         working = migrateV4ToV5(working);
+        break;
+      case 5:
+        working = migrateV5ToV6(working);
         break;
       default:
         throw new Error("Версия локальных данных не поддерживается.");

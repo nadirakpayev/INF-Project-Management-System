@@ -59,6 +59,14 @@ import {
   type AppSection,
 } from "../features/navigation/AppNavigation";
 import { GlobalHeader } from "../features/navigation/GlobalHeader";
+import {
+  BudgetServiceDialog,
+  type BudgetServiceFormInput,
+} from "../features/financials/BudgetServiceDialog";
+import {
+  ProjectBudgetDialog,
+  type ProjectBudgetFormInput,
+} from "../features/financials/ProjectBudgetDialog";
 import { ResourcePlanningView } from "../features/planning/ResourcePlanningView";
 import {
   ProjectDialog,
@@ -165,6 +173,16 @@ const ProjectDecisionsView = lazy(async () => {
   return { default: module.ProjectDecisionsView };
 });
 
+const FinancialPortfolioView = lazy(async () => {
+  const module = await import("../features/financials/FinancialPortfolioView");
+  return { default: module.FinancialPortfolioView };
+});
+
+const ProjectBudgetView = lazy(async () => {
+  const module = await import("../features/financials/ProjectBudgetView");
+  return { default: module.ProjectBudgetView };
+});
+
 type ProjectDialogState =
   | { mode: "CREATE" }
   | { mode: "EDIT"; projectId: EntityId };
@@ -172,6 +190,11 @@ type ProjectDialogState =
 type StageDialogState =
   | { mode: "CREATE" }
   | { mode: "EDIT"; stageId: EntityId };
+
+type FinancialDialogState =
+  | { type: "PROJECT_BUDGET"; projectId: EntityId }
+  | { type: "CREATE_SERVICE"; projectId: EntityId }
+  | { type: "EDIT_SERVICE"; projectId: EntityId; serviceId: EntityId };
 
 interface SavedViewDialogState {
   mode: SavedViewDialogMode;
@@ -406,6 +429,8 @@ export function App() {
   const [createDialog, setCreateDialog] = useState<CreateDialogState>();
   const [projectDialog, setProjectDialog] = useState<ProjectDialogState>();
   const [stageDialog, setStageDialog] = useState<StageDialogState>();
+  const [financialDialog, setFinancialDialog] =
+    useState<FinancialDialogState>();
   const [moveDialogOpen, setMoveDialogOpen] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -469,6 +494,7 @@ export function App() {
     Boolean(createDialog) ||
     Boolean(projectDialog) ||
     Boolean(stageDialog) ||
+    Boolean(financialDialog) ||
     moveDialogOpen ||
     section === "SETTINGS";
 
@@ -1060,6 +1086,7 @@ export function App() {
       MY_WORK: "Моя работа",
       PROJECTS: "Проекты",
       RESOURCES: "Ресурсы",
+      FINANCIALS: "Финансы",
       SETTINGS: "Настройки",
     };
     document.title = `${sectionTitles[section]} | INF Project`;
@@ -1473,6 +1500,32 @@ export function App() {
     setMobileSidebarOpen(false);
     setMobileSearchOpen(false);
     updateBrowserPath(projectRoutePath(project.key, projectTab));
+  }
+
+  function openProjectBudget(projectId: EntityId) {
+    const project = state.projects.find(
+      (candidate) => candidate.id === projectId && !candidate.archivedAt,
+    );
+    if (!project) return;
+    if (
+      selectedView &&
+      selectedTaskDirty &&
+      !window.confirm(
+        "Есть несохраненные изменения задачи. Открыть бюджет проекта без сохранения?",
+      )
+    ) {
+      return;
+    }
+    clearBulkSelection();
+    setSelectedWorkItemId(undefined);
+    setSelectedTaskDirty(false);
+    setSelectedProjectId(projectId);
+    setSelectedStageId("ALL");
+    setProjectTab("BUDGET");
+    setSection("PROJECT");
+    setMobileSidebarOpen(false);
+    setMobileSearchOpen(false);
+    updateBrowserPath(projectRoutePath(project.key, "BUDGET"));
   }
 
   function openWorkItem(workItemId: EntityId): boolean {
@@ -1935,6 +1988,121 @@ export function App() {
       "Отсутствие удалено.",
     );
 
+  function saveProjectBudget(
+    projectId: EntityId,
+    input: ProjectBudgetFormInput,
+  ): Promise<boolean> {
+    const current = state.projectBudgets.find(
+      (budget) => budget.projectId === projectId,
+    );
+    const project = state.projects.find(
+      (candidate) => candidate.id === projectId,
+    );
+    if (!project) return Promise.resolve(false);
+    const clientCompanyId = input.newClientName
+      ? createClientEntityId("client-company")
+      : input.clientCompanyId;
+    const budgetCommand: DomainCommand = {
+      type: "UPSERT_PROJECT_BUDGET",
+      actorId: currentUser.id,
+      input: {
+        id: current?.id,
+        projectId,
+        clientCompanyId: clientCompanyId ?? null,
+        currencyCode: input.currencyCode,
+        budgetMinor: input.budgetMinor,
+      },
+    };
+    if (!input.newClientName) {
+      return execute(
+        budgetCommand,
+        current ? "Бюджет проекта обновлён." : "Бюджет проекта создан.",
+      );
+    }
+    return executeMany(
+      [
+        {
+          type: "CREATE_CLIENT_COMPANY",
+          actorId: currentUser.id,
+          input: {
+            id: clientCompanyId,
+            workspaceId: project.workspaceId,
+            name: input.newClientName,
+          },
+        },
+        budgetCommand,
+      ],
+      current
+        ? "Клиент добавлен, бюджет проекта обновлён."
+        : "Клиент и бюджет проекта созданы.",
+    );
+  }
+
+  function saveBudgetService(
+    projectId: EntityId,
+    serviceId: EntityId | undefined,
+    input: BudgetServiceFormInput,
+  ): Promise<boolean> {
+    const budget = state.projectBudgets.find(
+      (candidate) => candidate.projectId === projectId,
+    );
+    if (!budget) {
+      showNotice("Сначала создайте бюджет проекта.", "warning");
+      return Promise.resolve(false);
+    }
+    if (serviceId) {
+      return execute(
+        {
+          type: "UPDATE_BUDGET_SERVICE",
+          actorId: currentUser.id,
+          budgetServiceId: serviceId,
+          input: {
+            name: input.name,
+            billingModel: input.billingModel,
+            budgetMinor: input.budgetMinor ?? null,
+            billableRateMinorPerHour:
+              input.billableRateMinorPerHour ?? null,
+            costRateMinorPerHour: input.costRateMinorPerHour,
+          },
+        },
+        "Услуга обновлена.",
+      );
+    }
+    return execute(
+      {
+        type: "CREATE_BUDGET_SERVICE",
+        actorId: currentUser.id,
+        input: {
+          projectBudgetId: budget.id,
+          ...input,
+        },
+      },
+      "Услуга добавлена.",
+    );
+  }
+
+  function archiveBudgetService(serviceId: EntityId): Promise<boolean> {
+    const service = state.budgetServices.find(
+      (candidate) => candidate.id === serviceId,
+    );
+    if (!service) return Promise.resolve(false);
+    if (
+      !window.confirm(
+        `Архивировать услугу «${service.name}»? Новые задачи и бронирования больше нельзя будет к ней привязать.`,
+      )
+    ) {
+      return Promise.resolve(false);
+    }
+    return execute(
+      {
+        type: "ARCHIVE_BUDGET_SERVICE",
+        actorId: currentUser.id,
+        budgetServiceId: serviceId,
+      },
+      "Услуга архивирована.",
+    );
+  }
+
   function saveWorkItem(updates: WorkItemUpdateInput): Promise<boolean> {
     if (!selectedItem) return Promise.resolve(false);
     const input: UpdateWorkItemInput = {
@@ -1951,15 +2119,24 @@ export function App() {
       title: updates.title,
       typeId: updates.typeId,
     };
-    return execute(
+    const commands: DomainCommand[] = [
       {
         type: "UPDATE_WORK_ITEM",
         actorId: currentUser.id,
         workItemId: selectedItem.id,
         input,
       },
-      "Изменения сохранены.",
-    );
+    ];
+    const nextBudgetServiceId = updates.budgetServiceId ?? undefined;
+    if (selectedItem.budgetServiceId !== nextBudgetServiceId) {
+      commands.push({
+        type: "ASSIGN_WORK_ITEM_BUDGET_SERVICE",
+        actorId: currentUser.id,
+        workItemId: selectedItem.id,
+        budgetServiceId: nextBudgetServiceId ?? null,
+      });
+    }
+    return executeMany(commands, "Изменения сохранены.");
   }
 
   async function moveSelectedWorkItem(input: MoveWorkItemInput): Promise<boolean> {
@@ -2164,6 +2341,20 @@ export function App() {
     stageDialog?.mode === "EDIT"
       ? state.stages.find((stage) => stage.id === stageDialog.stageId)
       : undefined;
+  const financialDialogProject = financialDialog
+    ? state.projects.find((project) => project.id === financialDialog.projectId)
+    : undefined;
+  const financialDialogBudget = financialDialogProject
+    ? state.projectBudgets.find(
+        (budget) => budget.projectId === financialDialogProject.id,
+      )
+    : undefined;
+  const financialDialogService =
+    financialDialog?.type === "EDIT_SERVICE"
+      ? state.budgetServices.find(
+          (service) => service.id === financialDialog.serviceId,
+        )
+      : undefined;
   const savedViewDialogSource = savedViewDialog?.sourceViewId
     ? state.savedWorkItemViews.find(
         (view) => view.id === savedViewDialog.sourceViewId,
@@ -2344,6 +2535,8 @@ export function App() {
                 ? "Обзор портфеля"
                 : section === "RESOURCES"
                   ? "Ресурсы"
+                : section === "FINANCIALS"
+                  ? "Финансы"
                 : section === "INBOX"
                   ? "Входящие"
                 : section === "SETTINGS"
@@ -2495,6 +2688,42 @@ export function App() {
                   onUpdateAbsence={updateResourceAbsence}
                   onUpdateBooking={updateResourceBooking}
                 />
+              ) : projectTab === "BUDGET" ? (
+                <Suspense
+                  fallback={
+                    <div className="section-loading" role="status">
+                      Открываем бюджет проекта…
+                    </div>
+                  }
+                >
+                  <ProjectBudgetView
+                    canManage={canManageProject}
+                    onArchiveService={archiveBudgetService}
+                    onBack={() => navigate("FINANCIALS")}
+                    onCreateService={() =>
+                      setFinancialDialog({
+                        type: "CREATE_SERVICE",
+                        projectId: selectedProject.id,
+                      })
+                    }
+                    onEditBudget={() =>
+                      setFinancialDialog({
+                        type: "PROJECT_BUDGET",
+                        projectId: selectedProject.id,
+                      })
+                    }
+                    onEditService={(serviceId) =>
+                      setFinancialDialog({
+                        type: "EDIT_SERVICE",
+                        projectId: selectedProject.id,
+                        serviceId,
+                      })
+                    }
+                    projectId={selectedProject.id}
+                    state={state}
+                    today={today}
+                  />
+                </Suspense>
               ) : projectTab === "DECISIONS" ? (
                 <Suspense
                   fallback={
@@ -2649,6 +2878,24 @@ export function App() {
                 onUpdateAbsence={updateResourceAbsence}
                 onUpdateBooking={updateResourceBooking}
               />
+            ) : section === "FINANCIALS" ? (
+              <Suspense
+                fallback={
+                  <div className="section-loading" role="status">
+                    Открываем финансовый обзор…
+                  </div>
+                }
+              >
+                <FinancialPortfolioView
+                  canManage={canManageProjects}
+                  onCreateBudget={(projectId) =>
+                    setFinancialDialog({ type: "PROJECT_BUDGET", projectId })
+                  }
+                  onOpenProject={openProjectBudget}
+                  state={state}
+                  today={today}
+                />
+              </Suspense>
             ) : (
               <div className="global-content">
               {section === "PROJECTS" ? (
@@ -2741,6 +2988,7 @@ export function App() {
           availableTransitions={availableTransitions}
           canComment={canComment && selectedItemIsMutable}
           canEdit={canEdit && selectedItemIsMutable}
+          canManageFinancials={canManageProjects && selectedItemIsMutable}
           canManageWorklogs={canManageWorklogs && selectedItemIsMutable}
           canMove={
             canEdit &&
@@ -2754,6 +3002,13 @@ export function App() {
           canWatch={selectedItemIsMutable && currentUser.status === "ACTIVE"}
           comments={state.comments.filter(
             (comment) => comment.workItemId === selectedView.item.id,
+          )}
+          budgetServices={state.budgetServices.filter((service) =>
+            state.projectBudgets.some(
+              (budget) =>
+                budget.projectId === selectedView.item.projectId &&
+                budget.id === service.projectBudgetId,
+            ),
           )}
           collaboration={{
             workItemId: selectedView.item.id,
@@ -3151,6 +3406,53 @@ export function App() {
           stage={dialogStage}
           onSave={saveStage}
           onDismiss={() => setStageDialog(undefined)}
+        />
+      ) : null}
+
+      {financialDialog?.type === "PROJECT_BUDGET" &&
+      financialDialogProject ? (
+        <ProjectBudgetDialog
+          budget={financialDialogBudget}
+          clientCompanies={state.clientCompanies.filter(
+            (company) =>
+              company.workspaceId === financialDialogProject.workspaceId,
+          )}
+          currencyLocked={state.worklogs.some(
+            (worklog) =>
+              worklog.projectId === financialDialogProject.id &&
+              worklog.currencyCodeSnapshot !== undefined,
+          )}
+          onDismiss={() => setFinancialDialog(undefined)}
+          onSave={(input) =>
+            saveProjectBudget(financialDialogProject.id, input)
+          }
+          project={financialDialogProject}
+        />
+      ) : null}
+
+      {(financialDialog?.type === "CREATE_SERVICE" ||
+        financialDialog?.type === "EDIT_SERVICE") &&
+      financialDialogBudget ? (
+        <BudgetServiceDialog
+          billingModelLocked={
+            financialDialogService !== undefined &&
+            state.worklogs.some(
+              (worklog) =>
+                worklog.budgetServiceId === financialDialogService.id,
+            )
+          }
+          budget={financialDialogBudget}
+          onDismiss={() => setFinancialDialog(undefined)}
+          onSave={(input) =>
+            saveBudgetService(
+              financialDialog.projectId,
+              financialDialog.type === "EDIT_SERVICE"
+                ? financialDialog.serviceId
+                : undefined,
+              input,
+            )
+          }
+          service={financialDialogService}
         />
       ) : null}
 

@@ -124,6 +124,7 @@ export function ProjectHeader({
             ["LIST", "Список"],
             ["TIMELINE", "План"],
             ["WORKLOAD", "Ресурсы"],
+            ["BUDGET", "Бюджет"],
             ["DECISIONS", "Решения"],
             ["OVERVIEW", "Обзор"],
           ] as const

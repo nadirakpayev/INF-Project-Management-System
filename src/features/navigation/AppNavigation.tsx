@@ -1,4 +1,5 @@
 import Bell from "lucide-react/dist/esm/icons/bell.mjs";
+import BadgeDollarSign from "lucide-react/dist/esm/icons/badge-dollar-sign.mjs";
 import Folder from "lucide-react/dist/esm/icons/folder.mjs";
 import FolderKanban from "lucide-react/dist/esm/icons/folder-kanban.mjs";
 import ListTodo from "lucide-react/dist/esm/icons/list-todo.mjs";
@@ -168,6 +169,18 @@ export function AppSidebar({
         >
           <UsersRound size={18} strokeWidth={1.8} />
           <span>Ресурсы</span>
+        </a>
+        <a
+          className="sidebar-nav__item"
+          data-active={section === "FINANCIALS"}
+          aria-current={section === "FINANCIALS" ? "page" : undefined}
+          href={sectionRoutePath("FINANCIALS")}
+          onClick={(event) =>
+            handleRouteClick(event, () => onNavigate("FINANCIALS"))
+          }
+        >
+          <BadgeDollarSign size={18} strokeWidth={1.8} />
+          <span>Финансы</span>
         </a>
         <a
           className="sidebar-nav__item"

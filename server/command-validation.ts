@@ -9,6 +9,12 @@ import {
   MAX_APPROVAL_RESPONSE_COMMENT_LENGTH,
   MAX_PROJECT_DECISION_DESCRIPTION_LENGTH,
   MAX_PROJECT_DECISION_TITLE_LENGTH,
+  MAX_CLIENT_COMPANY_NAME_LENGTH,
+  MAX_BUDGET_SERVICE_NAME_LENGTH,
+  MAX_MONEY_MINOR_UNITS,
+  MAX_RATE_MINOR_PER_HOUR,
+  CURRENCY_CODES,
+  BILLING_MODELS,
   MAX_SAVED_VIEW_CONDITIONS,
   MAX_SAVED_VIEW_FILTER_VALUES,
   MAX_SAVED_VIEW_FILTER_VALUE_LENGTH,
@@ -71,6 +77,15 @@ const COMMAND_TYPES = [
   "CREATE_PROJECT",
   "UPDATE_PROJECT",
   "ARCHIVE_PROJECT",
+  "CREATE_CLIENT_COMPANY",
+  "UPDATE_CLIENT_COMPANY",
+  "ARCHIVE_CLIENT_COMPANY",
+  "UPSERT_PROJECT_BUDGET",
+  "CREATE_BUDGET_SERVICE",
+  "UPDATE_BUDGET_SERVICE",
+  "ARCHIVE_BUDGET_SERVICE",
+  "ASSIGN_WORK_ITEM_BUDGET_SERVICE",
+  "ASSIGN_RESOURCE_BOOKING_BUDGET_SERVICE",
   "CREATE_STAGE",
   "UPDATE_STAGE",
   "REORDER_STAGES",
@@ -250,6 +265,36 @@ function optionalInteger(
     return;
   }
   requireInteger(object, key, path, options.minimum);
+}
+
+function requireBoundedInteger(
+  object: JsonObject,
+  key: string,
+  path: string,
+  maximum: number,
+): void {
+  const value = requireInteger(object, key, path, 0);
+  if (value > maximum) {
+    throw new ApiInputError(`${path}.${key} не может быть больше ${maximum}.`);
+  }
+}
+
+function optionalBoundedInteger(
+  object: JsonObject,
+  key: string,
+  path: string,
+  maximum: number,
+  nullable = false,
+): void {
+  if (object[key] === undefined || (nullable && object[key] === null)) return;
+  requireBoundedInteger(object, key, path, maximum);
+}
+
+function requireNullableId(object: JsonObject, key: string, path: string): void {
+  if (!(key in object)) {
+    throw new ApiInputError(`${path}.${key} обязательно.`);
+  }
+  if (object[key] !== null) requireId(object, key, path);
 }
 
 function requireEnum(
@@ -602,6 +647,120 @@ function validateResourceBookingDateRange(
   }
 }
 
+function validateCreateClientCompanyInput(
+  input: JsonObject,
+  path: string,
+): void {
+  assertAllowedKeys(input, ["id", "workspaceId", "name"], path);
+  optionalId(input, "id", path);
+  requireId(input, "workspaceId", path);
+  requireString(input, "name", path, MAX_CLIENT_COMPANY_NAME_LENGTH);
+}
+
+function validateUpdateClientCompanyInput(
+  input: JsonObject,
+  path: string,
+): void {
+  assertAllowedKeys(input, ["name"], path);
+  requireString(input, "name", path, MAX_CLIENT_COMPANY_NAME_LENGTH);
+}
+
+function validateUpsertProjectBudgetInput(
+  input: JsonObject,
+  path: string,
+): void {
+  assertAllowedKeys(
+    input,
+    ["id", "projectId", "clientCompanyId", "currencyCode", "budgetMinor"],
+    path,
+  );
+  optionalId(input, "id", path);
+  requireId(input, "projectId", path);
+  optionalId(input, "clientCompanyId", path, true);
+  requireEnum(input, "currencyCode", CURRENCY_CODES, path);
+  requireBoundedInteger(input, "budgetMinor", path, MAX_MONEY_MINOR_UNITS);
+}
+
+function validateCreateBudgetServiceInput(
+  input: JsonObject,
+  path: string,
+): void {
+  assertAllowedKeys(
+    input,
+    [
+      "id",
+      "projectBudgetId",
+      "name",
+      "billingModel",
+      "budgetMinor",
+      "billableRateMinorPerHour",
+      "costRateMinorPerHour",
+    ],
+    path,
+  );
+  optionalId(input, "id", path);
+  requireId(input, "projectBudgetId", path);
+  requireString(input, "name", path, MAX_BUDGET_SERVICE_NAME_LENGTH);
+  requireEnum(input, "billingModel", BILLING_MODELS, path);
+  optionalBoundedInteger(input, "budgetMinor", path, MAX_MONEY_MINOR_UNITS);
+  optionalBoundedInteger(
+    input,
+    "billableRateMinorPerHour",
+    path,
+    MAX_RATE_MINOR_PER_HOUR,
+  );
+  requireBoundedInteger(
+    input,
+    "costRateMinorPerHour",
+    path,
+    MAX_RATE_MINOR_PER_HOUR,
+  );
+}
+
+function validateUpdateBudgetServiceInput(
+  input: JsonObject,
+  path: string,
+): void {
+  assertAllowedKeys(
+    input,
+    [
+      "name",
+      "billingModel",
+      "budgetMinor",
+      "billableRateMinorPerHour",
+      "costRateMinorPerHour",
+    ],
+    path,
+  );
+  if (Object.keys(input).length === 0) {
+    throw new ApiInputError(`${path} должен содержать хотя бы одно изменение.`);
+  }
+  optionalString(input, "name", path, {
+    maxLength: MAX_BUDGET_SERVICE_NAME_LENGTH,
+  });
+  optionalEnum(input, "billingModel", BILLING_MODELS, path);
+  optionalBoundedInteger(
+    input,
+    "budgetMinor",
+    path,
+    MAX_MONEY_MINOR_UNITS,
+    true,
+  );
+  optionalBoundedInteger(
+    input,
+    "billableRateMinorPerHour",
+    path,
+    MAX_RATE_MINOR_PER_HOUR,
+    true,
+  );
+  optionalBoundedInteger(
+    input,
+    "costRateMinorPerHour",
+    path,
+    MAX_RATE_MINOR_PER_HOUR,
+  );
+}
+
 function validateCreateResourceBookingInput(
   input: JsonObject,
   path: string,
@@ -614,6 +773,7 @@ function validateCreateResourceBookingInput(
       "projectId",
       "userId",
       "workItemId",
+      "budgetServiceId",
       "title",
       "startDate",
       "endDate",
@@ -628,6 +788,7 @@ function validateCreateResourceBookingInput(
   requireId(input, "projectId", path);
   requireId(input, "userId", path);
   optionalId(input, "workItemId", path);
+  optionalId(input, "budgetServiceId", path);
   optionalString(input, "title", path, { maxLength: MAX_RESOURCE_TITLE_LENGTH });
   if (
     input.workItemId === undefined &&
@@ -653,6 +814,7 @@ function validateUpdateResourceBookingInput(
       "projectId",
       "userId",
       "workItemId",
+      "budgetServiceId",
       "title",
       "startDate",
       "endDate",
@@ -668,6 +830,7 @@ function validateUpdateResourceBookingInput(
   optionalId(input, "projectId", path);
   optionalId(input, "userId", path);
   optionalId(input, "workItemId", path, true);
+  optionalId(input, "budgetServiceId", path, true);
   optionalString(input, "title", path, {
     nullable: true,
     maxLength: MAX_RESOURCE_TITLE_LENGTH,
@@ -1192,6 +1355,82 @@ function validateCommand(value: unknown, index: number): { command: DomainComman
       requireId(command, "projectId", path);
       break;
     }
+    case "CREATE_CLIENT_COMPANY": {
+      actorId = validateActorCommand(command, path, ["input"]);
+      validateCreateClientCompanyInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
+    case "UPDATE_CLIENT_COMPANY": {
+      actorId = validateActorCommand(command, path, [
+        "clientCompanyId",
+        "input",
+      ]);
+      requireId(command, "clientCompanyId", path);
+      validateUpdateClientCompanyInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
+    case "ARCHIVE_CLIENT_COMPANY": {
+      actorId = validateActorCommand(command, path, ["clientCompanyId"]);
+      requireId(command, "clientCompanyId", path);
+      break;
+    }
+    case "UPSERT_PROJECT_BUDGET": {
+      actorId = validateActorCommand(command, path, ["input"]);
+      validateUpsertProjectBudgetInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
+    case "CREATE_BUDGET_SERVICE": {
+      actorId = validateActorCommand(command, path, ["input"]);
+      validateCreateBudgetServiceInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
+    case "UPDATE_BUDGET_SERVICE": {
+      actorId = validateActorCommand(command, path, [
+        "budgetServiceId",
+        "input",
+      ]);
+      requireId(command, "budgetServiceId", path);
+      validateUpdateBudgetServiceInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
+    case "ARCHIVE_BUDGET_SERVICE": {
+      actorId = validateActorCommand(command, path, ["budgetServiceId"]);
+      requireId(command, "budgetServiceId", path);
+      break;
+    }
+    case "ASSIGN_WORK_ITEM_BUDGET_SERVICE": {
+      actorId = validateActorCommand(command, path, [
+        "workItemId",
+        "budgetServiceId",
+      ]);
+      requireId(command, "workItemId", path);
+      requireNullableId(command, "budgetServiceId", path);
+      break;
+    }
+    case "ASSIGN_RESOURCE_BOOKING_BUDGET_SERVICE": {
+      actorId = validateActorCommand(command, path, [
+        "bookingId",
+        "budgetServiceId",
+      ]);
+      requireId(command, "bookingId", path);
+      requireNullableId(command, "budgetServiceId", path);
+      break;
+    }
     case "CREATE_STAGE": {
       actorId = validateActorCommand(command, path, ["input"]);
       validateCreateStageInput(requireObject(command.input, `${path}.input`), `${path}.input`);
@@ -1553,6 +1792,9 @@ export function validateReplacementBody(body: unknown): DomainState {
     "teams",
     "teamMembers",
     "projects",
+    "clientCompanies",
+    "projectBudgets",
+    "budgetServices",
     "stages",
     "workItemTypes",
     "workItemTypeSchemes",
@@ -1570,6 +1812,12 @@ export function validateReplacementBody(body: unknown): DomainState {
     "savedViewFavorites",
     "resourceBookings",
     "resourceAbsences",
+    "workItemAttachments",
+    "workItemChecklists",
+    "workItemChecklistItems",
+    "workItemApprovalRequests",
+    "workItemApprovalResponses",
+    "projectDecisions",
   ] as const;
 
   const schemaVersion = requireInteger(state, "schemaVersion", "body.state", 1);

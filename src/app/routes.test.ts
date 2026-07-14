@@ -11,6 +11,7 @@ import {
 describe("app routes", () => {
   it("parses sections, project tabs and Jira-like work item routes", () => {
     expect(parseAppRoute("/resources")).toEqual({ section: "RESOURCES" });
+    expect(parseAppRoute("/financials")).toEqual({ section: "FINANCIALS" });
     expect(parseAppRoute("/inbox")).toEqual({ section: "INBOX" });
     expect(parseAppRoute("/projects/PM/timeline")).toEqual({
       section: "PROJECT",
@@ -37,6 +38,10 @@ describe("app routes", () => {
     expect(projectRoutePath("INF PM", "DECISIONS")).toBe(
       "/projects/INF%20PM/decisions",
     );
+    expect(projectRoutePath("INF PM", "BUDGET")).toBe(
+      "/projects/INF%20PM/budget",
+    );
+    expect(sectionRoutePath("FINANCIALS")).toBe("/financials");
     expect(workItemRoutePath("PM-7", "PANEL")).toBe(
       "/browse/PM-7?view=panel",
     );

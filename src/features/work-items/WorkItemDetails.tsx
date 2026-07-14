@@ -49,6 +49,7 @@ import type { LogWorkInput, UpdateWorklogInput } from "../../domain/commands";
 import type {
   ActiveTimer,
   ActivityEvent,
+  BudgetService,
   Comment,
   CommentMention,
   EntityId,
@@ -88,6 +89,7 @@ import { PriorityIcon, WorkItemTypeIcon } from "./work-item-visuals";
 
 export interface WorkItemUpdateInput {
   assigneeId?: EntityId;
+  budgetServiceId?: EntityId;
   description?: string;
   directStageId?: EntityId;
   dueDate?: string;
@@ -114,11 +116,13 @@ interface WorkItemDetailsProps {
   availableTransitions: WorkflowTransition[];
   canComment: boolean;
   canEdit: boolean;
+  canManageFinancials?: boolean;
   canManageWorklogs: boolean;
   canMove: boolean;
   canTrackTime: boolean;
   canWatch: boolean;
   comments: Comment[];
+  budgetServices?: BudgetService[];
   collaboration?: WorkItemCollaborationAreaProps;
   currentUserId: EntityId;
   hierarchyAncestors: WorkItemView[];
@@ -159,6 +163,7 @@ interface WorkItemDetailsProps {
 
 interface WorkItemDraft {
   assigneeId: string;
+  budgetServiceId: string;
   description: string;
   directStageId: string;
   dueDate: string;
@@ -224,6 +229,7 @@ const META_DATE_FORMATTER = new Intl.DateTimeFormat("ru-RU", {
 function createDraft(view: WorkItemView): WorkItemDraft {
   return {
     assigneeId: view.item.assigneeId ?? "",
+    budgetServiceId: view.item.budgetServiceId ?? "",
     description: view.item.description ?? "",
     directStageId: view.item.directStageId ?? "",
     dueDate: view.item.dueDate ?? "",
@@ -247,6 +253,7 @@ function createDraft(view: WorkItemView): WorkItemDraft {
 function draftsMatch(left: WorkItemDraft, right: WorkItemDraft): boolean {
   return (
     left.assigneeId === right.assigneeId &&
+    left.budgetServiceId === right.budgetServiceId &&
     left.description === right.description &&
     left.directStageId === right.directStageId &&
     left.dueDate === right.dueDate &&
@@ -265,6 +272,7 @@ type WorkItemDraftField = keyof WorkItemDraft;
 
 const WORK_ITEM_DRAFT_FIELDS: readonly WorkItemDraftField[] = [
   "assigneeId",
+  "budgetServiceId",
   "description",
   "directStageId",
   "dueDate",
@@ -280,6 +288,7 @@ const WORK_ITEM_DRAFT_FIELDS: readonly WorkItemDraftField[] = [
 
 const WORK_ITEM_DRAFT_FIELD_NAMES: Record<WorkItemDraftField, string> = {
   assigneeId: "исполнитель",
+  budgetServiceId: "финансовая услуга",
   description: "описание",
   directStageId: "этап",
   dueDate: "срок",
@@ -328,11 +337,13 @@ export function WorkItemDetails({
   availableTransitions,
   canComment,
   canEdit,
+  canManageFinancials = false,
   canManageWorklogs,
   canMove,
   canTrackTime,
   canWatch,
   comments,
+  budgetServices = [],
   collaboration,
   currentUserId,
   hierarchyAncestors,
@@ -419,6 +430,17 @@ export function WorkItemDetails({
   );
   const typeOptions = useMemo(() => getWorkItemTypeOptions(types), [types]);
   const priorityOptions = useMemo(() => getPriorityOptions(), []);
+  const financialServices = useMemo(
+    () =>
+      budgetServices.filter(
+        (service) =>
+          !service.archivedAt || service.id === draft.budgetServiceId,
+      ),
+    [budgetServices, draft.budgetServiceId],
+  );
+  const selectedBudgetService = budgetServices.find(
+    (service) => service.id === draft.budgetServiceId,
+  );
   const timeSpentMinutes = useMemo(
     () =>
       worklogs
@@ -589,6 +611,7 @@ export function WorkItemDetails({
 
       const success = await onSave({
         assigneeId: draft.assigneeId || undefined,
+        budgetServiceId: draft.budgetServiceId || undefined,
         description: draft.description.trim() || undefined,
         directStageId: draft.parentId ? undefined : draft.directStageId || undefined,
         dueDate: draft.dueDate || undefined,
@@ -1066,6 +1089,53 @@ export function WorkItemDetails({
               </button>
             ) : (
               <span>{view.project.name}</span>
+            )}
+          </WorkItemField>
+
+          <WorkItemField
+            label="Финансовая услуга"
+            editable={canManageFinancials}
+            readOnlyReason={
+              canManageFinancials
+                ? undefined
+                : "Настройка бюджета доступна менеджерам проекта."
+            }
+          >
+            {canManageFinancials ? (
+              <VisualSelect
+                ariaLabel="Финансовая услуга"
+                className="task-property-choice"
+                name="work-item-budget-service"
+                onChange={(budgetServiceId) =>
+                  updateDraft({ budgetServiceId })
+                }
+                options={[
+                  {
+                    label: "Не классифицировано",
+                    description: "Не включать время задачи в показатели услуги",
+                    value: "",
+                  },
+                  ...financialServices.map((service) => ({
+                    disabled: Boolean(service.archivedAt),
+                    label: service.name,
+                    description:
+                      service.billingModel === "FIXED"
+                        ? "Фиксированная стоимость"
+                        : service.billingModel === "TIME_AND_MATERIALS"
+                          ? "Время и материалы"
+                          : "Небиллабельная работа",
+                    meta: service.archivedAt ? "Архив" : undefined,
+                    value: service.id,
+                  })),
+                ]}
+                searchable={financialServices.length > 5}
+                value={draft.budgetServiceId}
+                variant="property"
+              />
+            ) : (
+              <span>
+                {selectedBudgetService?.name ?? "Не классифицировано"}
+              </span>
             )}
           </WorkItemField>
 

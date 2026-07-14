@@ -158,6 +158,22 @@ describe("app preferences", () => {
     expect(loadAppPreferences(storage).section).toBe("RESOURCES");
   });
 
+  it("сохраняет финансовый раздел и вкладку бюджета проекта", () => {
+    const storage = new MemoryStorage();
+    const financialPreferences: AppPreferences = {
+      ...preferences,
+      section: "FINANCIALS",
+      projectTab: "BUDGET",
+      selectedWorkItemId: undefined,
+    };
+
+    expect(saveAppPreferences(financialPreferences, storage)).toBe(true);
+    expect(loadAppPreferences(storage)).toMatchObject({
+      section: "FINANCIALS",
+      projectTab: "BUDGET",
+    });
+  });
+
   it.each([
     ["malformed JSON", "{not-json"],
     [

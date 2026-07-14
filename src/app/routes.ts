@@ -20,6 +20,7 @@ const SECTION_PATHS: Record<Exclude<AppSection, "PROJECT">, string> = {
   MY_WORK: "/my-work",
   PROJECTS: "/projects",
   RESOURCES: "/resources",
+  FINANCIALS: "/financials",
   SETTINGS: "/settings",
 };
 
@@ -29,6 +30,7 @@ const PROJECT_TAB_PATHS: Record<ProjectTab, string> = {
   LIST: "list",
   TIMELINE: "timeline",
   WORKLOAD: "resources",
+  BUDGET: "budget",
   DECISIONS: "decisions",
   OVERVIEW: "overview",
 };

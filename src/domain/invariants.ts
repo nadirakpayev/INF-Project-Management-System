@@ -22,6 +22,9 @@ import type {
   ResourceAbsence,
   ResourceBooking,
   ProjectDecision,
+  ClientCompany,
+  ProjectBudget,
+  BudgetService,
   SavedViewFilterField,
   SavedViewFilterOperator,
   SavedWorkItemView,
@@ -58,6 +61,15 @@ import {
   MAX_WORK_ITEM_CHECKLISTS,
   MAX_WORK_ITEM_CHECKLIST_ITEMS_PER_WORK_ITEM,
   MAX_WORK_ITEM_CHECKLIST_TITLE_LENGTH,
+  MAX_CLIENT_COMPANY_NAME_LENGTH,
+  MAX_BUDGET_SERVICE_NAME_LENGTH,
+  MAX_MONEY_MINOR_UNITS,
+  MAX_RATE_MINOR_PER_HOUR,
+  MAX_CLIENT_COMPANIES_PER_WORKSPACE,
+  MAX_PROJECT_BUDGETS_PER_WORKSPACE,
+  MAX_BUDGET_SERVICES_PER_PROJECT_BUDGET,
+  CURRENCY_CODES,
+  BILLING_MODELS,
   NOTIFICATION_KINDS,
   PROJECT_DECISION_STATUSES,
   RESOURCE_ABSENCE_KINDS,
@@ -166,6 +178,23 @@ export function assertPositiveInteger(value: number, fieldName: string): void {
       "INVALID_INPUT",
       `Поле «${fieldName}» должно быть положительным целым числом минут.`,
       { fieldName, value },
+    );
+  }
+}
+
+export function assertFinancialMinorUnits(
+  value: number | undefined,
+  fieldName: string,
+  maximum = MAX_MONEY_MINOR_UNITS,
+): void {
+  if (
+    value !== undefined &&
+    (!Number.isSafeInteger(value) || value < 0 || value > maximum)
+  ) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      `Поле «${fieldName}» должно быть целым неотрицательным числом не больше ${maximum}.`,
+      { fieldName, value, maximum },
     );
   }
 }
@@ -334,6 +363,23 @@ export function assertResourceBookingValid(
       { bookingId: booking.id, projectId: booking.projectId },
     );
   }
+  if (booking.budgetServiceId) {
+    const service = state.budgetServices.find(
+      (candidate) => candidate.id === booking.budgetServiceId,
+    );
+    const budget = service
+      ? state.projectBudgets.find(
+          (candidate) => candidate.id === service.projectBudgetId,
+        )
+      : undefined;
+    if (!service || !budget || budget.projectId !== booking.projectId) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Услуга бронирования должна принадлежать бюджету его проекта.",
+        { bookingId: booking.id, budgetServiceId: booking.budgetServiceId },
+      );
+    }
+  }
   assertResourceMember(
     state,
     booking.workspaceId,
@@ -417,6 +463,153 @@ export function assertResourceAbsenceValid(
     "Примечание",
     absence.id,
   );
+}
+
+function assertFinancialEntityTimestamps(
+  entity: { id: EntityId; createdAt: string; updatedAt: string; archivedAt?: string },
+  label: string,
+): void {
+  if (
+    Number.isNaN(Date.parse(entity.createdAt)) ||
+    Number.isNaN(Date.parse(entity.updatedAt)) ||
+    (entity.archivedAt !== undefined &&
+      Number.isNaN(Date.parse(entity.archivedAt)))
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      `${label} содержит некорректную дату.`,
+      { entityId: entity.id },
+    );
+  }
+}
+
+function assertBoundedFinancialName(
+  value: string,
+  maximum: number,
+  label: string,
+  entityId: EntityId,
+): void {
+  if (value !== value.trim() || !value || value.length > maximum) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      `${label} имеет некорректное название.`,
+      { entityId },
+    );
+  }
+}
+
+export function assertClientCompanyValid(
+  state: DomainState,
+  company: ClientCompany,
+): void {
+  assertFinancialEntityTimestamps(company, "Компания клиента");
+  assertBoundedFinancialName(
+    company.name,
+    MAX_CLIENT_COMPANY_NAME_LENGTH,
+    "Компания клиента",
+    company.id,
+  );
+  if (!state.workspaces.some((workspace) => workspace.id === company.workspaceId)) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Компания клиента ссылается на отсутствующую рабочую область.",
+      { companyId: company.id, workspaceId: company.workspaceId },
+    );
+  }
+}
+
+export function assertProjectBudgetValid(
+  state: DomainState,
+  budget: ProjectBudget,
+): void {
+  assertFinancialEntityTimestamps(budget, "Бюджет проекта");
+  const project = state.projects.find((candidate) => candidate.id === budget.projectId);
+  if (!project) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Бюджет ссылается на отсутствующий проект.",
+      { projectBudgetId: budget.id, projectId: budget.projectId },
+    );
+  }
+  if (!CURRENCY_CODES.includes(budget.currencyCode)) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Валюта бюджета проекта не поддерживается.",
+      { projectBudgetId: budget.id, currencyCode: budget.currencyCode },
+    );
+  }
+  assertFinancialMinorUnits(budget.budgetMinor, "Бюджет проекта");
+  if (budget.clientCompanyId) {
+    const company = state.clientCompanies.find(
+      (candidate) => candidate.id === budget.clientCompanyId,
+    );
+    if (!company || company.workspaceId !== project.workspaceId) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Клиент бюджета должен принадлежать рабочей области проекта.",
+        { projectBudgetId: budget.id, clientCompanyId: budget.clientCompanyId },
+      );
+    }
+  }
+}
+
+export function assertBudgetServiceValid(
+  state: DomainState,
+  service: BudgetService,
+): void {
+  assertFinancialEntityTimestamps(service, "Услуга бюджета");
+  assertBoundedFinancialName(
+    service.name,
+    MAX_BUDGET_SERVICE_NAME_LENGTH,
+    "Услуга бюджета",
+    service.id,
+  );
+  if (
+    !state.projectBudgets.some(
+      (budget) => budget.id === service.projectBudgetId,
+    )
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Услуга ссылается на отсутствующий бюджет проекта.",
+      { budgetServiceId: service.id, projectBudgetId: service.projectBudgetId },
+    );
+  }
+  if (!BILLING_MODELS.includes(service.billingModel)) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Модель биллинга услуги не поддерживается.",
+      { budgetServiceId: service.id, billingModel: service.billingModel },
+    );
+  }
+  assertFinancialMinorUnits(service.budgetMinor, "Бюджет услуги");
+  assertFinancialMinorUnits(
+    service.billableRateMinorPerHour,
+    "Ставка продажи услуги",
+    MAX_RATE_MINOR_PER_HOUR,
+  );
+  assertFinancialMinorUnits(
+    service.costRateMinorPerHour,
+    "Себестоимость часа услуги",
+    MAX_RATE_MINOR_PER_HOUR,
+  );
+
+  if (
+    (service.billingModel === "FIXED" &&
+      (service.budgetMinor === undefined ||
+        service.billableRateMinorPerHour !== undefined)) ||
+    (service.billingModel === "TIME_AND_MATERIALS" &&
+      service.billableRateMinorPerHour === undefined) ||
+    (service.billingModel === "NON_BILLABLE" &&
+      (service.budgetMinor !== undefined ||
+        service.billableRateMinorPerHour !== undefined))
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Финансовые поля услуги не соответствуют модели биллинга.",
+      { budgetServiceId: service.id, billingModel: service.billingModel },
+    );
+  }
 }
 
 export function assertProjectValid(
@@ -664,6 +857,23 @@ export function assertWorkItemPlacementValid(
       "Исполнитель не состоит в рабочей области проекта.",
       { assigneeId: item.assigneeId },
     );
+  }
+  if (item.budgetServiceId) {
+    const service = state.budgetServices.find(
+      (candidate) => candidate.id === item.budgetServiceId,
+    );
+    const budget = service
+      ? state.projectBudgets.find(
+          (candidate) => candidate.id === service.projectBudgetId,
+        )
+      : undefined;
+    if (!service || !budget || budget.projectId !== item.projectId) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Услуга задачи должна принадлежать бюджету её проекта.",
+        { workItemId: item.id, budgetServiceId: item.budgetServiceId },
+      );
+    }
   }
 
   const typeScheme = state.workItemTypeSchemes.find(
@@ -1434,6 +1644,16 @@ export function assertDomainStateIntegrity(state: DomainState): void {
     );
   }
   if (
+    !Array.isArray(state.clientCompanies) ||
+    !Array.isArray(state.projectBudgets) ||
+    !Array.isArray(state.budgetServices)
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Финансовые коллекции имеют некорректный формат.",
+    );
+  }
+  if (
     !Array.isArray(state.workItemAttachments) ||
     !Array.isArray(state.workItemChecklists) ||
     !Array.isArray(state.workItemChecklistItems) ||
@@ -1458,6 +1678,18 @@ export function assertDomainStateIntegrity(state: DomainState): void {
     { name: "teams", ids: state.teams.map((item) => item.id) },
     { name: "teamMembers", ids: state.teamMembers.map((item) => item.id) },
     { name: "projects", ids: state.projects.map((item) => item.id) },
+    {
+      name: "clientCompanies",
+      ids: state.clientCompanies.map((item) => item.id),
+    },
+    {
+      name: "projectBudgets",
+      ids: state.projectBudgets.map((item) => item.id),
+    },
+    {
+      name: "budgetServices",
+      ids: state.budgetServices.map((item) => item.id),
+    },
     { name: "stages", ids: state.stages.map((item) => item.id) },
     { name: "workItemTypes", ids: state.workItemTypes.map((item) => item.id) },
     {
@@ -1599,6 +1831,16 @@ export function assertDomainStateIntegrity(state: DomainState): void {
     const absenceCount = state.resourceAbsences.filter(
       (absence) => absence.workspaceId === workspace.id,
     ).length;
+    const clientCompanyCount = state.clientCompanies.filter(
+      (company) => company.workspaceId === workspace.id,
+    ).length;
+    const projectBudgetCount = state.projectBudgets.filter((budget) =>
+      state.projects.some(
+        (project) =>
+          project.id === budget.projectId &&
+          project.workspaceId === workspace.id,
+      ),
+    ).length;
     if (bookingCount > MAX_RESOURCE_BOOKINGS_PER_WORKSPACE) {
       throw new DomainError(
         "CORRUPTED_STATE",
@@ -1611,6 +1853,20 @@ export function assertDomainStateIntegrity(state: DomainState): void {
         "CORRUPTED_STATE",
         "Превышен лимит отсутствий ресурсов рабочей области.",
         { workspaceId: workspace.id, absenceCount },
+      );
+    }
+    if (clientCompanyCount > MAX_CLIENT_COMPANIES_PER_WORKSPACE) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Превышен лимит компаний клиентов рабочей области.",
+        { workspaceId: workspace.id, clientCompanyCount },
+      );
+    }
+    if (projectBudgetCount > MAX_PROJECT_BUDGETS_PER_WORKSPACE) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Превышен лимит бюджетов проектов рабочей области.",
+        { workspaceId: workspace.id, projectBudgetCount },
       );
     }
   }
@@ -1693,6 +1949,58 @@ export function assertDomainStateIntegrity(state: DomainState): void {
 
   for (const project of state.projects) {
     assertProjectValid(state, project);
+  }
+  for (const company of state.clientCompanies) {
+    assertClientCompanyValid(state, company);
+  }
+  const budgetProjectIds = new Set<EntityId>();
+  for (const budget of state.projectBudgets) {
+    assertProjectBudgetValid(state, budget);
+    if (budgetProjectIds.has(budget.projectId)) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "У проекта может быть только один бюджет.",
+        { projectId: budget.projectId },
+      );
+    }
+    budgetProjectIds.add(budget.projectId);
+  }
+  const activeServiceNameKeys = new Set<string>();
+  for (const service of state.budgetServices) {
+    assertBudgetServiceValid(state, service);
+    if (!service.archivedAt) {
+      const nameKey = `${service.projectBudgetId}:${service.name.toLocaleLowerCase("ru")}`;
+      if (activeServiceNameKeys.has(nameKey)) {
+        throw new DomainError(
+          "CORRUPTED_STATE",
+          "В бюджете проекта названия активных услуг должны быть уникальными.",
+          { projectBudgetId: service.projectBudgetId, name: service.name },
+        );
+      }
+      activeServiceNameKeys.add(nameKey);
+    }
+  }
+  for (const budget of state.projectBudgets) {
+    const budgetServices = state.budgetServices.filter(
+      (service) => service.projectBudgetId === budget.id,
+    );
+    if (budgetServices.length > MAX_BUDGET_SERVICES_PER_PROJECT_BUDGET) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Превышен лимит услуг бюджета проекта.",
+        { projectBudgetId: budget.id, serviceCount: budgetServices.length },
+      );
+    }
+    const allocatedMinor = budgetServices
+      .filter((service) => !service.archivedAt)
+      .reduce((total, service) => total + (service.budgetMinor ?? 0), 0);
+    if (!Number.isSafeInteger(allocatedMinor) || allocatedMinor > budget.budgetMinor) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Сумма бюджетов активных услуг превышает бюджет проекта.",
+        { projectBudgetId: budget.id, allocatedMinor, budgetMinor: budget.budgetMinor },
+      );
+    }
   }
   for (const stage of state.stages) {
     assertStageValid(state, stage);
@@ -1961,8 +2269,8 @@ export function assertDomainStateIntegrity(state: DomainState): void {
     notificationCountByUser.set(notification.userId, nextCount);
   }
   for (const worklog of state.worklogs) {
-    const workItem = getWorkItemOrThrow(state, worklog.workItemId);
-    const project = getProjectOrThrow(state, workItem.projectId);
+    getWorkItemOrThrow(state, worklog.workItemId);
+    const project = getProjectOrThrow(state, worklog.projectId);
     assertPositiveInteger(worklog.durationMinutes, "Затраченное время");
     assertIsoDate(worklog.workDate, "Дата работы");
     if (
@@ -1977,6 +2285,84 @@ export function assertDomainStateIntegrity(state: DomainState): void {
         "CORRUPTED_STATE",
         "Автор записи времени отсутствует в рабочей области проекта.",
         { worklogId: worklog.id, authorId: worklog.authorId },
+      );
+    }
+
+    const snapshotValues = [
+      worklog.billingModelSnapshot,
+      worklog.currencyCodeSnapshot,
+      worklog.billableRateMinorPerHourSnapshot,
+      worklog.costRateMinorPerHourSnapshot,
+    ];
+    if (!worklog.budgetServiceId) {
+      if (snapshotValues.some((value) => value !== undefined)) {
+        throw new DomainError(
+          "CORRUPTED_STATE",
+          "Финансовый snapshot worklog требует ссылку на услугу.",
+          { worklogId: worklog.id },
+        );
+      }
+      continue;
+    }
+
+    const service = state.budgetServices.find(
+      (candidate) => candidate.id === worklog.budgetServiceId,
+    );
+    const budget = service
+      ? state.projectBudgets.find(
+          (candidate) => candidate.id === service.projectBudgetId,
+        )
+      : undefined;
+    if (!service || !budget || budget.projectId !== worklog.projectId) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Финансовый snapshot worklog ссылается на услугу другого проекта.",
+        { worklogId: worklog.id, budgetServiceId: worklog.budgetServiceId },
+      );
+    }
+    if (
+      worklog.billingModelSnapshot === undefined ||
+      !BILLING_MODELS.includes(worklog.billingModelSnapshot) ||
+      worklog.currencyCodeSnapshot === undefined ||
+      !CURRENCY_CODES.includes(worklog.currencyCodeSnapshot) ||
+      worklog.costRateMinorPerHourSnapshot === undefined
+    ) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Финансовый snapshot worklog неполон.",
+        { worklogId: worklog.id },
+      );
+    }
+    if (worklog.billingModelSnapshot !== service.billingModel) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Модель биллинга услуги не может отличаться от сохранённого worklog snapshot.",
+        {
+          worklogId: worklog.id,
+          budgetServiceId: service.id,
+          serviceBillingModel: service.billingModel,
+          snapshotBillingModel: worklog.billingModelSnapshot,
+        },
+      );
+    }
+    assertFinancialMinorUnits(
+      worklog.costRateMinorPerHourSnapshot,
+      "Snapshot себестоимости",
+      MAX_RATE_MINOR_PER_HOUR,
+    );
+    assertFinancialMinorUnits(
+      worklog.billableRateMinorPerHourSnapshot,
+      "Snapshot ставки продажи",
+      MAX_RATE_MINOR_PER_HOUR,
+    );
+    if (
+      (worklog.billingModelSnapshot === "TIME_AND_MATERIALS") !==
+      (worklog.billableRateMinorPerHourSnapshot !== undefined)
+    ) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Snapshot ставки продажи не соответствует модели биллинга.",
+        { worklogId: worklog.id },
       );
     }
   }

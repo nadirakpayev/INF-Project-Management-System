@@ -886,6 +886,7 @@ export function createSeedState(firstLaunch = new Date()): DomainState {
     worklog({
       id: SEED_IDS.worklogs.pmDomainAnalysis,
       workItemId: "work-item-pm-2",
+      projectId: SEED_IDS.projects.pmSystem,
       authorId: SEED_IDS.users.daniyar,
       workDate: T(-7),
       durationMinutes: 300,
@@ -894,6 +895,7 @@ export function createSeedState(firstLaunch = new Date()): DomainState {
     worklog({
       id: SEED_IDS.worklogs.pmDomainImplementation,
       workItemId: "work-item-pm-2",
+      projectId: SEED_IDS.projects.pmSystem,
       authorId: SEED_IDS.users.daniyar,
       workDate: T(-4),
       durationMinutes: 480,
@@ -902,6 +904,7 @@ export function createSeedState(firstLaunch = new Date()): DomainState {
     worklog({
       id: SEED_IDS.worklogs.pmRecovery,
       workItemId: "work-item-pm-3",
+      projectId: SEED_IDS.projects.pmSystem,
       authorId: SEED_IDS.users.daniyar,
       workDate: T(0),
       durationMinutes: 180,
@@ -910,6 +913,7 @@ export function createSeedState(firstLaunch = new Date()): DomainState {
     worklog({
       id: SEED_IDS.worklogs.portalPrototype,
       workItemId: "work-item-portal-2",
+      projectId: SEED_IDS.projects.portal,
       authorId: SEED_IDS.users.maria,
       workDate: T(-5),
       durationMinutes: 420,
@@ -918,6 +922,7 @@ export function createSeedState(firstLaunch = new Date()): DomainState {
     worklog({
       id: SEED_IDS.worklogs.mobileRequirements,
       workItemId: "work-item-mobile-2",
+      projectId: SEED_IDS.projects.mobile,
       authorId: SEED_IDS.users.maria,
       workDate: T(-3),
       durationMinutes: 360,
@@ -926,6 +931,7 @@ export function createSeedState(firstLaunch = new Date()): DomainState {
     worklog({
       id: SEED_IDS.worklogs.websiteRelease,
       workItemId: "work-item-web-2",
+      projectId: SEED_IDS.projects.website,
       authorId: SEED_IDS.users.daniyar,
       workDate: T(-11),
       durationMinutes: 480,
@@ -961,7 +967,7 @@ export function createSeedState(firstLaunch = new Date()): DomainState {
   ];
 
   const state: DomainState = {
-    schemaVersion: 5,
+    schemaVersion: 6,
     seededAt: timestamp,
     currentUserId: SEED_IDS.users.alina,
     workspaces: [
@@ -986,6 +992,9 @@ export function createSeedState(firstLaunch = new Date()): DomainState {
     ],
     teamMembers,
     projects,
+    clientCompanies: [],
+    projectBudgets: [],
+    budgetServices: [],
     stages,
     workItemTypes,
     workItemTypeSchemes: [

@@ -96,6 +96,7 @@ function decodeEnvelope(raw: string): DecodedState {
     parsed.version === STORAGE_ENVELOPE_VERSION && "data" in parsed
       ? parsed.data
       : parsed.schemaVersion === DOMAIN_SCHEMA_VERSION ||
+          parsed.schemaVersion === 5 ||
           parsed.schemaVersion === 4 ||
           parsed.schemaVersion === 3 ||
           parsed.schemaVersion === 2 ||
@@ -117,6 +118,9 @@ function decodeEnvelope(raw: string): DecodedState {
     "teams",
     "teamMembers",
     "projects",
+    "clientCompanies",
+    "projectBudgets",
+    "budgetServices",
     "stages",
     "workItemTypes",
     "workItemTypeSchemes",

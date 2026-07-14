@@ -16,6 +16,7 @@ export const APP_SECTIONS = [
   "INBOX",
   "PROJECTS",
   "RESOURCES",
+  "FINANCIALS",
   "ALL_TASKS",
   "SETTINGS",
   "PROJECT",
@@ -27,6 +28,7 @@ export const PROJECT_TABS = [
   "LIST",
   "TIMELINE",
   "WORKLOAD",
+  "BUDGET",
   "DECISIONS",
   "OVERVIEW",
 ] as const;

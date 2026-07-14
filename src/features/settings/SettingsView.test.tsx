@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createSeedState } from "../../data/seed";
+import { DOMAIN_SCHEMA_VERSION } from "../../domain/types";
 import { SettingsView } from "./SettingsView";
 import {
   UserManagementPanel,
@@ -194,6 +195,8 @@ describe("SettingsView", () => {
 
     await user.click(screen.getByRole("button", { name: "Данные" }));
     expect(screen.getByRole("heading", { name: "Данные" })).toBeInTheDocument();
-    expect(screen.getByText("Schema v5")).toBeInTheDocument();
+    expect(
+      screen.getByText(`Schema v${DOMAIN_SCHEMA_VERSION}`),
+    ).toBeInTheDocument();
   });
 });

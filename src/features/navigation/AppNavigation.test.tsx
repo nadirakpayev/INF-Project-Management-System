@@ -61,6 +61,10 @@ describe("release navigation", () => {
       "href",
       "/projects/PM/resources",
     );
+    expect(screen.getByRole("link", { name: "Бюджет" })).toHaveAttribute(
+      "href",
+      "/projects/PM/budget",
+    );
   });
 
   it("открывает модуль настроек из sidebar", async () => {
@@ -111,6 +115,30 @@ describe("release navigation", () => {
       within(view.container).getByRole("link", { name: "Ресурсы" }),
     );
     expect(onNavigate).toHaveBeenCalledWith("RESOURCES");
+  });
+
+  it("открывает общий финансовый модуль из sidebar", async () => {
+    const onNavigate = vi.fn();
+    const view = render(
+      <AppSidebar
+        currentRole="MANAGER"
+        currentUser={currentUser}
+        projects={state.projects.filter((candidate) => !candidate.archivedAt)}
+        section="DASHBOARD"
+        selectedProjectId={project.id}
+        users={[{ role: "MANAGER", user: currentUser }]}
+        onNavigate={onNavigate}
+        onOpenDataManagement={vi.fn()}
+        onReset={vi.fn()}
+        onSelectProject={vi.fn()}
+        onSwitchUser={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(
+      within(view.container).getByRole("link", { name: "Финансы" }),
+    );
+    expect(onNavigate).toHaveBeenCalledWith("FINANCIALS");
   });
 
   it("показывает счётчик и открывает входящие из sidebar", async () => {

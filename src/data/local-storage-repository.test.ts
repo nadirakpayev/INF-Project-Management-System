@@ -76,7 +76,7 @@ describe("LocalStorageDomainRepository", () => {
     const result = repository.load();
 
     expect(result.source).toBe("STORAGE");
-    expect(result.state.schemaVersion).toBe(5);
+    expect(result.state.schemaVersion).toBe(6);
     expect(result.state.worklogs).toEqual([]);
     expect(result.state.activeTimers).toEqual([]);
     expect(result.state.projects[0]).toMatchObject(originalProject);
@@ -99,7 +99,7 @@ describe("LocalStorageDomainRepository", () => {
       };
     };
     expect(persisted.data).toMatchObject({
-      schemaVersion: 5,
+      schemaVersion: 6,
       worklogs: [],
       activeTimers: [],
       savedWorkItemViews: [],
@@ -141,7 +141,7 @@ describe("LocalStorageDomainRepository", () => {
     const preview = repository.previewImport(JSON.stringify(legacy));
 
     expect(preview.source).toBe("RAW_STATE");
-    expect(preview.state.schemaVersion).toBe(5);
+    expect(preview.state.schemaVersion).toBe(6);
     expect(preview.state.projects[0].name).toBe("Проект из v1");
     expect(preview.state.worklogs).toEqual([]);
   });
@@ -163,7 +163,7 @@ describe("LocalStorageDomainRepository", () => {
 
     const preview = repository.previewImport(JSON.stringify(legacy));
 
-    expect(preview.state.schemaVersion).toBe(5);
+    expect(preview.state.schemaVersion).toBe(6);
     expect(preview.state.savedWorkItemViews).toEqual([]);
     expect(preview.state.savedViewFavorites).toEqual([]);
     expect(preview.state.resourceBookings.length).toBeGreaterThan(0);
@@ -185,7 +185,7 @@ describe("LocalStorageDomainRepository", () => {
     delete legacy.resourceAbsences;
 
     const preview = repository.previewImport(JSON.stringify(legacy));
-    expect(preview.state.schemaVersion).toBe(5);
+    expect(preview.state.schemaVersion).toBe(6);
     expect(
       preview.state.resourceBookings.find(
         (booking) => booking.workItemId === "work-item-pm-3",
@@ -197,7 +197,7 @@ describe("LocalStorageDomainRepository", () => {
 
     repository.importState(JSON.stringify(legacy), createSeedState(fixedDate));
     const loaded = repository.load().state;
-    expect(loaded.schemaVersion).toBe(5);
+    expect(loaded.schemaVersion).toBe(6);
     expect(loaded.resourceBookings).toEqual(preview.state.resourceBookings);
     expect(loaded.resourceAbsences).toEqual([]);
   });
@@ -221,13 +221,46 @@ describe("LocalStorageDomainRepository", () => {
 
     const preview = repository.previewImport(JSON.stringify(legacy));
 
-    expect(preview.state.schemaVersion).toBe(5);
+    expect(preview.state.schemaVersion).toBe(6);
     expect(preview.state.workItemAttachments).toEqual([]);
     expect(preview.state.workItemChecklists).toEqual([]);
     expect(preview.state.workItemChecklistItems).toEqual([]);
     expect(preview.state.workItemApprovalRequests).toEqual([]);
     expect(preview.state.workItemApprovalResponses).toEqual([]);
     expect(preview.state.projectDecisions).toEqual([]);
+  });
+
+  it("accepts a raw v5 export and backfills v6 financial structure", () => {
+    const repository = new LocalStorageDomainRepository({
+      storage: new MemoryStorage(),
+      now: () => fixedDate,
+    });
+    const legacy = structuredClone(createSeedState(fixedDate)) as unknown as Record<
+      string,
+      unknown
+    >;
+    legacy.schemaVersion = 5;
+    delete legacy.clientCompanies;
+    delete legacy.projectBudgets;
+    delete legacy.budgetServices;
+    for (const worklog of legacy.worklogs as Array<Record<string, unknown>>) {
+      delete worklog.projectId;
+    }
+
+    const preview = repository.previewImport(JSON.stringify(legacy));
+
+    expect(preview.state.schemaVersion).toBe(6);
+    expect(preview.state.clientCompanies).toEqual([]);
+    expect(preview.state.projectBudgets).toEqual([]);
+    expect(preview.state.budgetServices).toEqual([]);
+    expect(
+      preview.state.worklogs.every((worklog) => {
+        const item = preview.state.workItems.find(
+          (candidate) => candidate.id === worklog.workItemId,
+        );
+        return worklog.projectId === item?.projectId;
+      }),
+    ).toBe(true);
   });
 
   it("создает seed один раз и затем загружает сохраненное состояние", () => {

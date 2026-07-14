@@ -7,7 +7,7 @@ import type { TaskViewMode } from "../../app/preferences";
 import { createSeedState } from "../../data/seed";
 import type { ActionResult } from "../../domain/action-result";
 import type { LogWorkInput } from "../../domain/commands";
-import type { Comment } from "../../domain/types";
+import type { BudgetService, Comment } from "../../domain/types";
 import { getAvailableTransitionsForItem } from "../../domain/workflow";
 import { buildWorkItemView, type WorkItemView } from "./view-model";
 import {
@@ -24,7 +24,9 @@ afterEach(cleanup);
 
 interface HarnessProps {
   canEdit?: boolean;
+  canManageFinancials?: boolean;
   canWatch?: boolean;
+  budgetServices?: BudgetService[];
   comments?: Comment[];
   initialMode?: TaskViewMode;
   initialWatcherCount?: number;
@@ -41,7 +43,9 @@ interface HarnessProps {
 
 function Harness({
   canEdit = true,
+  canManageFinancials = false,
   canWatch = true,
+  budgetServices = [],
   comments = state.comments.filter((comment) => comment.workItemId === item.id),
   initialMode = "PANEL",
   initialWatcherCount = 2,
@@ -67,11 +71,13 @@ function Harness({
       availableTransitions={getAvailableTransitionsForItem(state, item)}
       canComment
       canEdit={canEdit}
+      canManageFinancials={canManageFinancials}
       canManageWorklogs={canEdit}
       canMove={canEdit}
       canTrackTime={canEdit}
       canWatch={canWatch}
       comments={comments}
+      budgetServices={budgetServices}
       currentUserId={state.currentUserId}
       hierarchyAncestors={[]}
       hierarchyChildren={[]}
@@ -513,6 +519,40 @@ describe("work item details release 0.4", () => {
 
     expect(screen.getByRole("button", { name: /^Сохранить/ })).toBeDisabled();
     expect(screen.queryByText("Черновик")).not.toBeInTheDocument();
+  });
+
+  it("привязывает задачу к финансовой услуге в общем черновике", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn(() => true);
+    const service: BudgetService = {
+      id: "budget-service-analysis",
+      projectBudgetId: "project-budget-test",
+      name: "Аналитика",
+      billingModel: "TIME_AND_MATERIALS",
+      billableRateMinorPerHour: 25_000,
+      costRateMinorPerHour: 15_000,
+      createdAt: "2026-07-14T09:00:00.000Z",
+      updatedAt: "2026-07-14T09:00:00.000Z",
+    };
+    render(
+      <Harness
+        budgetServices={[service]}
+        canManageFinancials
+        onSave={onSave}
+      />,
+    );
+
+    await user.click(
+      screen.getByRole("button", {
+        name: /Финансовая услуга: Не классифицировано\. Изменить/,
+      }),
+    );
+    await user.click(screen.getByRole("option", { name: /Аналитика/ }));
+    await user.click(screen.getByRole("button", { name: /^Сохранить/ }));
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ budgetServiceId: service.id }),
+    );
   });
 
   it("добавляет Jira-подобную запись из вкладки журнала работ", async () => {

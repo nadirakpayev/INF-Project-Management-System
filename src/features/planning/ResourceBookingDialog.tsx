@@ -20,6 +20,27 @@ import {
 import { formatDuration, parseDuration } from "../time/time-format";
 import type { ResourcePlanningScope } from "./resource-scope-model";
 
+function getActiveWorkItemBudgetServiceId(
+  state: DomainState,
+  projectId: EntityId,
+  workItemId: EntityId | undefined,
+): EntityId | undefined {
+  const serviceId = state.workItems.find((item) => item.id === workItemId)
+    ?.budgetServiceId;
+  if (!serviceId) return undefined;
+  const budget = state.projectBudgets.find(
+    (candidate) => candidate.projectId === projectId,
+  );
+  const service = state.budgetServices.find(
+    (candidate) => candidate.id === serviceId,
+  );
+  return budget &&
+    service?.projectBudgetId === budget.id &&
+    !service.archivedAt
+    ? service.id
+    : undefined;
+}
+
 export interface ResourceBookingDialogProps {
   booking?: ResourceBooking;
   defaultProjectId?: EntityId;
@@ -55,6 +76,16 @@ export function ResourceBookingDialog({
   const [userId, setUserId] = useState(booking?.userId ?? defaultUserId ?? "");
   const [workItemId, setWorkItemId] = useState(
     booking?.workItemId ?? defaultWorkItemId ?? "",
+  );
+  const initialWorkItemId = booking?.workItemId ?? defaultWorkItemId;
+  const [budgetServiceId, setBudgetServiceId] = useState(
+    booking?.budgetServiceId ??
+      getActiveWorkItemBudgetServiceId(
+        state,
+        initialProjectId,
+        initialWorkItemId,
+      ) ??
+      "",
   );
   const [title, setTitle] = useState(booking?.title ?? "");
   const [startDate, setStartDate] = useState(
@@ -116,6 +147,26 @@ export function ResourceBookingDialog({
     },
     [booking?.workItemId, projectId, state.workItems, state.workflowStatuses],
   );
+  const budgetServices = useMemo(() => {
+    const budget = state.projectBudgets.find(
+      (candidate) => candidate.projectId === projectId,
+    );
+    if (!budget) return [];
+    return state.budgetServices.filter(
+      (service) =>
+        service.projectBudgetId === budget.id &&
+        (!service.archivedAt || service.id === budgetServiceId),
+    );
+  }, [budgetServiceId, projectId, state.budgetServices, state.projectBudgets]);
+  const selectedBudgetService = budgetServices.find(
+    (service) => service.id === budgetServiceId,
+  );
+  const keepsHistoricalArchivedService = Boolean(
+    booking &&
+      selectedBudgetService?.archivedAt &&
+      booking.projectId === projectId &&
+      booking.budgetServiceId === selectedBudgetService.id,
+  );
 
   async function save() {
     if (pendingRef.current) return;
@@ -136,6 +187,12 @@ export function ResourceBookingDialog({
       setError("Выберите задачу или укажите название бронирования.");
       return;
     }
+    if (selectedBudgetService?.archivedAt && !keepsHistoricalArchivedService) {
+      setError(
+        "Архивную финансовую услугу нельзя сохранить. Выберите активную услугу или снимите классификацию.",
+      );
+      return;
+    }
     pendingRef.current = true;
     setPending(true);
     try {
@@ -143,6 +200,7 @@ export function ResourceBookingDialog({
         projectId,
         userId,
         workItemId: workItemId || undefined,
+        budgetServiceId: budgetServiceId || undefined,
         title: title.trim() || undefined,
         startDate,
         endDate,
@@ -154,6 +212,7 @@ export function ResourceBookingDialog({
         ? await onUpdate(booking.id, {
             ...common,
             workItemId: common.workItemId ?? null,
+            budgetServiceId: common.budgetServiceId ?? null,
             title: common.title ?? null,
             notes: common.notes ?? null,
           })
@@ -206,7 +265,11 @@ export function ResourceBookingDialog({
           label="Проект"
           name="resource-booking-project"
           value={projectId}
-          onChange={(value) => { setProjectId(value); setWorkItemId(""); }}
+          onChange={(value) => {
+            setProjectId(value);
+            setWorkItemId("");
+            setBudgetServiceId("");
+          }}
           options={projects.map((project) => ({
             label: project.name,
             meta: project.key,
@@ -232,7 +295,13 @@ export function ResourceBookingDialog({
           label="Задача"
           name="resource-booking-task"
           value={workItemId}
-          onChange={setWorkItemId}
+          onChange={(value) => {
+            setWorkItemId(value);
+            setBudgetServiceId(
+              getActiveWorkItemBudgetServiceId(state, projectId, value) ?? "",
+            );
+            setError(undefined);
+          }}
           options={[
             { label: "Без задачи", value: "" },
             ...workItems.map((item) => ({
@@ -242,6 +311,43 @@ export function ResourceBookingDialog({
             })),
           ]}
           searchable={workItems.length > 5}
+        />
+        <VisualSelect
+          ariaLabel="Финансовая услуга"
+          label="Финансовая услуга"
+          hint={
+            selectedBudgetService?.archivedAt
+              ? keepsHistoricalArchivedService
+                ? "Архивная услуга сохранена для истории; выберите активную, чтобы переклассифицировать бронирование."
+                : "Архивную услугу нужно заменить или снять перед сохранением."
+              : undefined
+          }
+          name="resource-booking-budget-service"
+          value={budgetServiceId}
+          onChange={(value) => {
+            setBudgetServiceId(value);
+            setError(undefined);
+          }}
+          options={[
+            {
+              label: "Не классифицировано",
+              description: "Не включать бронирование в финансовый прогноз услуги",
+              value: "",
+            },
+            ...budgetServices.map((service) => ({
+              disabled: Boolean(service.archivedAt),
+              label: service.name,
+              description:
+                service.billingModel === "FIXED"
+                  ? "Фиксированная стоимость"
+                  : service.billingModel === "TIME_AND_MATERIALS"
+                    ? "Время и материалы"
+                    : "Небиллабельная работа",
+              meta: service.archivedAt ? "Архив" : undefined,
+              value: service.id,
+            })),
+          ]}
+          searchable={budgetServices.length > 5}
         />
         <TextField
           label="Название бронирования"

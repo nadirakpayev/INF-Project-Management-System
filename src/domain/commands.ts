@@ -6,6 +6,7 @@ import {
   assertNonNegativeInteger,
   assertPositiveInteger,
   assertProjectValid,
+  assertFinancialMinorUnits,
   assertProjectDecisionValid,
   assertResourceAbsenceValid,
   assertResourceBookingValid,
@@ -58,17 +59,24 @@ import {
   MAX_WORK_ITEM_CHECKLISTS,
   MAX_WORK_ITEM_CHECKLIST_ITEMS_PER_WORK_ITEM,
   MAX_WORK_ITEM_CHECKLIST_TITLE_LENGTH,
+  MAX_CLIENT_COMPANY_NAME_LENGTH,
+  MAX_BUDGET_SERVICE_NAME_LENGTH,
   type ActivityEntityType,
   type ActivityEvent,
   type ActivityEventType,
   type Comment,
   type CommentMention,
+  type BillingModel,
+  type BudgetService,
+  type ClientCompany,
+  type CurrencyCode,
   type DomainState,
   type EntityId,
   type Notification,
   type NotificationKind,
   type PlanningBucket,
   type Project,
+  type ProjectBudget,
   type ProjectDecision,
   type ProjectHealth,
   type ProjectStage,
@@ -261,12 +269,49 @@ export interface UpdateUserInput {
   capacityMinutesPerDay?: number | null;
 }
 
+export interface CreateClientCompanyInput {
+  id?: EntityId;
+  workspaceId: EntityId;
+  name: string;
+}
+
+export interface UpdateClientCompanyInput {
+  name: string;
+}
+
+export interface UpsertProjectBudgetInput {
+  id?: EntityId;
+  projectId: EntityId;
+  clientCompanyId?: EntityId | null;
+  currencyCode: CurrencyCode;
+  budgetMinor: number;
+}
+
+export interface CreateBudgetServiceInput {
+  id?: EntityId;
+  projectBudgetId: EntityId;
+  name: string;
+  billingModel: BillingModel;
+  budgetMinor?: number;
+  billableRateMinorPerHour?: number;
+  costRateMinorPerHour: number;
+}
+
+export interface UpdateBudgetServiceInput {
+  name?: string;
+  billingModel?: BillingModel;
+  budgetMinor?: number | null;
+  billableRateMinorPerHour?: number | null;
+  costRateMinorPerHour?: number;
+}
+
 export interface CreateResourceBookingInput {
   id?: EntityId;
   workspaceId: EntityId;
   projectId: EntityId;
   userId: EntityId;
   workItemId?: EntityId;
+  budgetServiceId?: EntityId;
   title?: string;
   startDate: string;
   endDate: string;
@@ -279,6 +324,7 @@ export interface UpdateResourceBookingInput {
   projectId?: EntityId;
   userId?: EntityId;
   workItemId?: EntityId | null;
+  budgetServiceId?: EntityId | null;
   title?: string | null;
   startDate?: string;
   endDate?: string;
@@ -398,6 +444,55 @@ export type DomainCommand =
       input: UpdateProjectInput;
     }
   | { type: "ARCHIVE_PROJECT"; actorId: EntityId; projectId: EntityId }
+  | {
+      type: "CREATE_CLIENT_COMPANY";
+      actorId: EntityId;
+      input: CreateClientCompanyInput;
+    }
+  | {
+      type: "UPDATE_CLIENT_COMPANY";
+      actorId: EntityId;
+      clientCompanyId: EntityId;
+      input: UpdateClientCompanyInput;
+    }
+  | {
+      type: "ARCHIVE_CLIENT_COMPANY";
+      actorId: EntityId;
+      clientCompanyId: EntityId;
+    }
+  | {
+      type: "UPSERT_PROJECT_BUDGET";
+      actorId: EntityId;
+      input: UpsertProjectBudgetInput;
+    }
+  | {
+      type: "CREATE_BUDGET_SERVICE";
+      actorId: EntityId;
+      input: CreateBudgetServiceInput;
+    }
+  | {
+      type: "UPDATE_BUDGET_SERVICE";
+      actorId: EntityId;
+      budgetServiceId: EntityId;
+      input: UpdateBudgetServiceInput;
+    }
+  | {
+      type: "ARCHIVE_BUDGET_SERVICE";
+      actorId: EntityId;
+      budgetServiceId: EntityId;
+    }
+  | {
+      type: "ASSIGN_WORK_ITEM_BUDGET_SERVICE";
+      actorId: EntityId;
+      workItemId: EntityId;
+      budgetServiceId: EntityId | null;
+    }
+  | {
+      type: "ASSIGN_RESOURCE_BOOKING_BUDGET_SERVICE";
+      actorId: EntityId;
+      bookingId: EntityId;
+      budgetServiceId: EntityId | null;
+    }
   | { type: "CREATE_STAGE"; actorId: EntityId; input: CreateStageInput }
   | {
       type: "UPDATE_STAGE";
@@ -1337,6 +1432,603 @@ function archiveProject(
   );
 }
 
+function getClientCompanyOrThrow(
+  state: DomainState,
+  clientCompanyId: EntityId,
+): ClientCompany {
+  const company = state.clientCompanies.find(
+    (candidate) => candidate.id === clientCompanyId,
+  );
+  if (!company) {
+    throw new DomainError("NOT_FOUND", "Компания клиента не найдена.", {
+      clientCompanyId,
+    });
+  }
+  return company;
+}
+
+function getProjectBudgetOrThrow(
+  state: DomainState,
+  projectBudgetId: EntityId,
+): ProjectBudget {
+  const budget = state.projectBudgets.find(
+    (candidate) => candidate.id === projectBudgetId,
+  );
+  if (!budget) {
+    throw new DomainError("NOT_FOUND", "Бюджет проекта не найден.", {
+      projectBudgetId,
+    });
+  }
+  return budget;
+}
+
+function getBudgetServiceOrThrow(
+  state: DomainState,
+  budgetServiceId: EntityId,
+): BudgetService {
+  const service = state.budgetServices.find(
+    (candidate) => candidate.id === budgetServiceId,
+  );
+  if (!service) {
+    throw new DomainError("NOT_FOUND", "Услуга бюджета не найдена.", {
+      budgetServiceId,
+    });
+  }
+  return service;
+}
+
+function assertFinancialCommandCandidate(candidate: DomainState): void {
+  try {
+    assertDomainStateIntegrity(candidate);
+  } catch (error) {
+    if (error instanceof DomainError && error.code === "CORRUPTED_STATE") {
+      throw new DomainError("INVALID_INPUT", error.message, error.details);
+    }
+    throw error;
+  }
+}
+
+function createClientCompany(
+  state: DomainState,
+  actorId: EntityId,
+  input: CreateClientCompanyInput,
+  context: ResolvedContext,
+): DomainState {
+  assertPermission(state, actorId, "MANAGE_PROJECTS", input.workspaceId);
+  assertWorkspaceExists(state, input.workspaceId);
+  const timestamp = context.now();
+  const company: ClientCompany = {
+    id: input.id ?? context.createId("client-company"),
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    workspaceId: input.workspaceId,
+    name: normalizeBoundedText(
+      input.name,
+      "Название компании",
+      MAX_CLIENT_COMPANY_NAME_LENGTH,
+    ),
+  };
+  if (state.clientCompanies.some((candidate) => candidate.id === company.id)) {
+    throw new DomainError(
+      "DUPLICATE_KEY",
+      "Компания клиента с таким id уже существует.",
+      { clientCompanyId: company.id },
+    );
+  }
+  const candidate = {
+    ...state,
+    clientCompanies: [...state.clientCompanies, company],
+  };
+  assertFinancialCommandCandidate(candidate);
+  return addActivity(candidate, context, {
+    entityType: "CLIENT_COMPANY",
+    entityId: company.id,
+    actorId,
+    eventType: "PROJECT_UPDATED",
+    after: { workspaceId: company.workspaceId, name: company.name },
+    metadata: { financialAction: "CLIENT_COMPANY_CREATED" },
+  });
+}
+
+function updateClientCompany(
+  state: DomainState,
+  actorId: EntityId,
+  clientCompanyId: EntityId,
+  input: UpdateClientCompanyInput,
+  context: ResolvedContext,
+): DomainState {
+  const current = getClientCompanyOrThrow(state, clientCompanyId);
+  assertPermission(state, actorId, "MANAGE_PROJECTS", current.workspaceId);
+  if (current.archivedAt) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Архивированную компанию клиента нельзя изменить.",
+      { clientCompanyId },
+    );
+  }
+  const name = normalizeBoundedText(
+    input.name,
+    "Название компании",
+    MAX_CLIENT_COMPANY_NAME_LENGTH,
+  );
+  if (name === current.name) return state;
+  const updated: ClientCompany = {
+    ...current,
+    name,
+    updatedAt: context.now(),
+  };
+  const candidate = {
+    ...state,
+    clientCompanies: state.clientCompanies.map((company) =>
+      company.id === clientCompanyId ? updated : company,
+    ),
+  };
+  assertFinancialCommandCandidate(candidate);
+  return addActivity(candidate, context, {
+    entityType: "CLIENT_COMPANY",
+    entityId: clientCompanyId,
+    actorId,
+    eventType: "PROJECT_UPDATED",
+    before: { name: current.name },
+    after: { name: updated.name },
+    metadata: { financialAction: "CLIENT_COMPANY_UPDATED" },
+  });
+}
+
+function archiveClientCompany(
+  state: DomainState,
+  actorId: EntityId,
+  clientCompanyId: EntityId,
+  context: ResolvedContext,
+): DomainState {
+  const current = getClientCompanyOrThrow(state, clientCompanyId);
+  assertPermission(state, actorId, "MANAGE_PROJECTS", current.workspaceId);
+  if (current.archivedAt) return state;
+  const timestamp = context.now();
+  const archived: ClientCompany = {
+    ...current,
+    archivedAt: timestamp,
+    updatedAt: timestamp,
+  };
+  const candidate = {
+    ...state,
+    clientCompanies: state.clientCompanies.map((company) =>
+      company.id === clientCompanyId ? archived : company,
+    ),
+  };
+  assertFinancialCommandCandidate(candidate);
+  return addActivity(candidate, context, {
+    entityType: "CLIENT_COMPANY",
+    entityId: clientCompanyId,
+    actorId,
+    eventType: "PROJECT_UPDATED",
+    after: { archivedAt: timestamp },
+    metadata: { financialAction: "CLIENT_COMPANY_ARCHIVED" },
+  });
+}
+
+function assertAssignableClientCompany(
+  state: DomainState,
+  project: Project,
+  clientCompanyId: EntityId | null | undefined,
+): EntityId | undefined {
+  if (clientCompanyId === null || clientCompanyId === undefined) {
+    return undefined;
+  }
+  const company = getClientCompanyOrThrow(state, clientCompanyId);
+  if (company.workspaceId !== project.workspaceId || company.archivedAt) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "К бюджету можно привязать только активного клиента из рабочей области проекта.",
+      { projectId: project.id, clientCompanyId },
+    );
+  }
+  return company.id;
+}
+
+function upsertProjectBudget(
+  state: DomainState,
+  actorId: EntityId,
+  input: UpsertProjectBudgetInput,
+  context: ResolvedContext,
+): DomainState {
+  const project = getProjectOrThrow(state, input.projectId);
+  assertPermission(state, actorId, "MANAGE_PROJECTS", project.workspaceId);
+  assertProjectMutable(project);
+  assertFinancialMinorUnits(input.budgetMinor, "Бюджет проекта");
+  const current = state.projectBudgets.find(
+    (budget) => budget.projectId === project.id,
+  );
+  const clientCompanyId =
+    input.clientCompanyId !== undefined &&
+    input.clientCompanyId !== null &&
+    current?.clientCompanyId === input.clientCompanyId
+      ? input.clientCompanyId
+      : assertAssignableClientCompany(state, project, input.clientCompanyId);
+  if (current && input.id !== undefined && input.id !== current.id) {
+    throw new DomainError(
+      "DUPLICATE_KEY",
+      "Для проекта уже существует бюджет с другим id.",
+      { projectId: project.id, projectBudgetId: current.id },
+    );
+  }
+  if (
+    current &&
+    current.currencyCode !== input.currencyCode &&
+    state.worklogs.some(
+      (worklog) =>
+        worklog.projectId === project.id &&
+        worklog.currencyCodeSnapshot !== undefined,
+    )
+  ) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Валюту бюджета нельзя изменить после появления финансовых worklog snapshots.",
+      { projectId: project.id },
+    );
+  }
+  const timestamp = context.now();
+  const budget: ProjectBudget = current
+    ? {
+        ...current,
+        clientCompanyId,
+        currencyCode: input.currencyCode,
+        budgetMinor: input.budgetMinor,
+        updatedAt: timestamp,
+      }
+    : {
+        id: input.id ?? context.createId("project-budget"),
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        projectId: project.id,
+        clientCompanyId,
+        currencyCode: input.currencyCode,
+        budgetMinor: input.budgetMinor,
+      };
+  if (
+    !current &&
+    state.projectBudgets.some((candidate) => candidate.id === budget.id)
+  ) {
+    throw new DomainError(
+      "DUPLICATE_KEY",
+      "Бюджет проекта с таким id уже существует.",
+      { projectBudgetId: budget.id },
+    );
+  }
+  const candidate = {
+    ...state,
+    projectBudgets: current
+      ? state.projectBudgets.map((item) =>
+          item.id === current.id ? budget : item,
+        )
+      : [...state.projectBudgets, budget],
+  };
+  assertFinancialCommandCandidate(candidate);
+  return addActivity(candidate, context, {
+    entityType: "PROJECT",
+    entityId: project.id,
+    actorId,
+    eventType: "PROJECT_UPDATED",
+    before: current
+      ? {
+          clientCompanyId: current.clientCompanyId,
+          currencyCode: current.currencyCode,
+          budgetMinor: current.budgetMinor,
+        }
+      : undefined,
+    after: {
+      projectId: project.id,
+      clientCompanyId: budget.clientCompanyId,
+      currencyCode: budget.currencyCode,
+      budgetMinor: budget.budgetMinor,
+    },
+    metadata: {
+      financialAction: "PROJECT_BUDGET_UPSERTED",
+      projectBudgetId: budget.id,
+    },
+  });
+}
+
+function createBudgetService(
+  state: DomainState,
+  actorId: EntityId,
+  input: CreateBudgetServiceInput,
+  context: ResolvedContext,
+): DomainState {
+  const projectBudget = getProjectBudgetOrThrow(state, input.projectBudgetId);
+  const project = getProjectOrThrow(state, projectBudget.projectId);
+  assertPermission(state, actorId, "MANAGE_PROJECTS", project.workspaceId);
+  assertProjectMutable(project);
+  const timestamp = context.now();
+  const service: BudgetService = {
+    id: input.id ?? context.createId("budget-service"),
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    projectBudgetId: projectBudget.id,
+    name: normalizeBoundedText(
+      input.name,
+      "Название услуги",
+      MAX_BUDGET_SERVICE_NAME_LENGTH,
+    ),
+    billingModel: input.billingModel,
+    budgetMinor: input.budgetMinor,
+    billableRateMinorPerHour: input.billableRateMinorPerHour,
+    costRateMinorPerHour: input.costRateMinorPerHour,
+  };
+  if (state.budgetServices.some((candidate) => candidate.id === service.id)) {
+    throw new DomainError(
+      "DUPLICATE_KEY",
+      "Услуга бюджета с таким id уже существует.",
+      { budgetServiceId: service.id },
+    );
+  }
+  const candidate = {
+    ...state,
+    budgetServices: [...state.budgetServices, service],
+  };
+  assertFinancialCommandCandidate(candidate);
+  return addActivity(candidate, context, {
+    entityType: "PROJECT",
+    entityId: project.id,
+    actorId,
+    eventType: "PROJECT_UPDATED",
+    after: {
+      projectBudgetId: service.projectBudgetId,
+      name: service.name,
+      billingModel: service.billingModel,
+      budgetMinor: service.budgetMinor,
+      billableRateMinorPerHour: service.billableRateMinorPerHour,
+      costRateMinorPerHour: service.costRateMinorPerHour,
+    },
+    metadata: {
+      financialAction: "BUDGET_SERVICE_CREATED",
+      budgetServiceId: service.id,
+    },
+  });
+}
+
+function updateBudgetService(
+  state: DomainState,
+  actorId: EntityId,
+  budgetServiceId: EntityId,
+  input: UpdateBudgetServiceInput,
+  context: ResolvedContext,
+): DomainState {
+  const current = getBudgetServiceOrThrow(state, budgetServiceId);
+  const projectBudget = getProjectBudgetOrThrow(state, current.projectBudgetId);
+  const project = getProjectOrThrow(state, projectBudget.projectId);
+  assertPermission(state, actorId, "MANAGE_PROJECTS", project.workspaceId);
+  assertProjectMutable(project);
+  if (current.archivedAt) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Архивированную услугу бюджета нельзя изменить.",
+      { budgetServiceId },
+    );
+  }
+  if (
+    input.billingModel !== undefined &&
+    input.billingModel !== current.billingModel &&
+    state.worklogs.some(
+      (worklog) => worklog.budgetServiceId === current.id,
+    )
+  ) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Модель биллинга услуги нельзя изменить после появления записей времени. Создайте новую услугу.",
+      { budgetServiceId },
+    );
+  }
+  const candidateService: BudgetService = { ...current };
+  if (input.name !== undefined) {
+    candidateService.name = normalizeBoundedText(
+      input.name,
+      "Название услуги",
+      MAX_BUDGET_SERVICE_NAME_LENGTH,
+    );
+  }
+  if (input.billingModel !== undefined) {
+    candidateService.billingModel = input.billingModel;
+  }
+  if ("budgetMinor" in input) {
+    if (input.budgetMinor === null) delete candidateService.budgetMinor;
+    else candidateService.budgetMinor = input.budgetMinor;
+  }
+  if ("billableRateMinorPerHour" in input) {
+    if (input.billableRateMinorPerHour === null) {
+      delete candidateService.billableRateMinorPerHour;
+    } else {
+      candidateService.billableRateMinorPerHour =
+        input.billableRateMinorPerHour;
+    }
+  }
+  if (input.costRateMinorPerHour !== undefined) {
+    candidateService.costRateMinorPerHour = input.costRateMinorPerHour;
+  }
+  const changed =
+    candidateService.name !== current.name ||
+    candidateService.billingModel !== current.billingModel ||
+    candidateService.budgetMinor !== current.budgetMinor ||
+    candidateService.billableRateMinorPerHour !==
+      current.billableRateMinorPerHour ||
+    candidateService.costRateMinorPerHour !== current.costRateMinorPerHour;
+  if (!changed) return state;
+  candidateService.updatedAt = context.now();
+  const candidate = {
+    ...state,
+    budgetServices: state.budgetServices.map((service) =>
+      service.id === budgetServiceId ? candidateService : service,
+    ),
+  };
+  assertFinancialCommandCandidate(candidate);
+  return addActivity(candidate, context, {
+    entityType: "PROJECT",
+    entityId: project.id,
+    actorId,
+    eventType: "PROJECT_UPDATED",
+    before: {
+      name: current.name,
+      billingModel: current.billingModel,
+      budgetMinor: current.budgetMinor,
+      billableRateMinorPerHour: current.billableRateMinorPerHour,
+      costRateMinorPerHour: current.costRateMinorPerHour,
+    },
+    after: {
+      name: candidateService.name,
+      billingModel: candidateService.billingModel,
+      budgetMinor: candidateService.budgetMinor,
+      billableRateMinorPerHour: candidateService.billableRateMinorPerHour,
+      costRateMinorPerHour: candidateService.costRateMinorPerHour,
+    },
+    metadata: {
+      financialAction: "BUDGET_SERVICE_UPDATED",
+      budgetServiceId,
+    },
+  });
+}
+
+function archiveBudgetService(
+  state: DomainState,
+  actorId: EntityId,
+  budgetServiceId: EntityId,
+  context: ResolvedContext,
+): DomainState {
+  const current = getBudgetServiceOrThrow(state, budgetServiceId);
+  const projectBudget = getProjectBudgetOrThrow(state, current.projectBudgetId);
+  const project = getProjectOrThrow(state, projectBudget.projectId);
+  assertPermission(state, actorId, "MANAGE_PROJECTS", project.workspaceId);
+  assertProjectMutable(project);
+  if (current.archivedAt) return state;
+  const timestamp = context.now();
+  const archived: BudgetService = {
+    ...current,
+    archivedAt: timestamp,
+    updatedAt: timestamp,
+  };
+  const candidate = {
+    ...state,
+    budgetServices: state.budgetServices.map((service) =>
+      service.id === budgetServiceId ? archived : service,
+    ),
+  };
+  assertFinancialCommandCandidate(candidate);
+  return addActivity(candidate, context, {
+    entityType: "PROJECT",
+    entityId: project.id,
+    actorId,
+    eventType: "PROJECT_UPDATED",
+    after: { archivedAt: timestamp },
+    metadata: {
+      financialAction: "BUDGET_SERVICE_ARCHIVED",
+      budgetServiceId,
+    },
+  });
+}
+
+function assertActiveServiceForProject(
+  state: DomainState,
+  budgetServiceId: EntityId,
+  projectId: EntityId,
+): BudgetService {
+  const service = getBudgetServiceOrThrow(state, budgetServiceId);
+  const budget = getProjectBudgetOrThrow(state, service.projectBudgetId);
+  if (service.archivedAt || budget.projectId !== projectId) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Можно выбрать только активную услугу бюджета этого проекта.",
+      { budgetServiceId, projectId },
+    );
+  }
+  return service;
+}
+
+function assignWorkItemBudgetService(
+  state: DomainState,
+  actorId: EntityId,
+  workItemId: EntityId,
+  budgetServiceId: EntityId | null,
+  context: ResolvedContext,
+): DomainState {
+  const current = getWorkItemOrThrow(state, workItemId);
+  const project = getProjectOrThrow(state, current.projectId);
+  assertPermission(state, actorId, "MANAGE_PROJECTS", project.workspaceId);
+  assertProjectMutable(project);
+  if (current.archivedAt) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Архивированной задаче нельзя назначить финансовую услугу.",
+      { workItemId },
+    );
+  }
+  if (budgetServiceId) {
+    assertActiveServiceForProject(state, budgetServiceId, project.id);
+  }
+  const nextBudgetServiceId = budgetServiceId ?? undefined;
+  if (current.budgetServiceId === nextBudgetServiceId) return state;
+  const updated: WorkItem = {
+    ...current,
+    budgetServiceId: nextBudgetServiceId,
+    updatedAt: context.now(),
+  };
+  const candidate = {
+    ...state,
+    workItems: state.workItems.map((item) =>
+      item.id === workItemId ? updated : item,
+    ),
+  };
+  assertWorkItemPlacementValid(candidate, updated);
+  return addActivity(candidate, context, {
+    entityType: "WORK_ITEM",
+    entityId: workItemId,
+    actorId,
+    eventType: "WORK_ITEM_UPDATED",
+    before: { budgetServiceId: current.budgetServiceId },
+    after: { budgetServiceId: updated.budgetServiceId },
+    metadata: { financialAction: "BUDGET_SERVICE_ASSIGNED" },
+  });
+}
+
+function assignResourceBookingBudgetService(
+  state: DomainState,
+  actorId: EntityId,
+  bookingId: EntityId,
+  budgetServiceId: EntityId | null,
+  context: ResolvedContext,
+): DomainState {
+  const current = getResourceBookingOrThrow(state, bookingId);
+  const project = getProjectOrThrow(state, current.projectId);
+  assertPermission(state, actorId, "MANAGE_RESOURCES", current.workspaceId);
+  assertProjectAcceptsResourceChanges(project);
+  if (budgetServiceId) {
+    assertActiveServiceForProject(state, budgetServiceId, project.id);
+  }
+  const nextBudgetServiceId = budgetServiceId ?? undefined;
+  if (current.budgetServiceId === nextBudgetServiceId) return state;
+  const updated: ResourceBooking = {
+    ...current,
+    budgetServiceId: nextBudgetServiceId,
+    updatedAt: context.now(),
+  };
+  const candidate = {
+    ...state,
+    resourceBookings: state.resourceBookings.map((booking) =>
+      booking.id === bookingId ? updated : booking,
+    ),
+  };
+  assertResourceCommandCandidate(() =>
+    assertResourceBookingValid(candidate, updated),
+  );
+  return addActivity(candidate, context, {
+    entityType: "RESOURCE_BOOKING",
+    entityId: bookingId,
+    actorId,
+    eventType: "RESOURCE_BOOKING_UPDATED",
+    before: { budgetServiceId: current.budgetServiceId },
+    after: { budgetServiceId: updated.budgetServiceId },
+    metadata: { financialAction: "BUDGET_SERVICE_ASSIGNED" },
+  });
+}
+
 function createStage(
   state: DomainState,
   actorId: EntityId,
@@ -2071,6 +2763,9 @@ function moveWorkItem(
     const moved: WorkItem = {
       ...item,
       projectId: targetProject.id,
+      // Financial classifications are project-scoped. Historical worklogs keep
+      // their own projectId and snapshots; the moved task must be reclassified.
+      budgetServiceId: undefined,
       sequence: sequenceById.get(item.id)!,
       previousKeys: [
         ...new Set([
@@ -2121,6 +2816,7 @@ function moveWorkItem(
             ...booking,
             workspaceId: targetProject.workspaceId,
             projectId: targetProject.id,
+            budgetServiceId: undefined,
             updatedAt: timestamp,
           }
         : booking,
@@ -2486,6 +3182,35 @@ function resolveRemainingEstimate(
   return undefined;
 }
 
+function getWorklogFinancialSnapshot(
+  state: DomainState,
+  workItem: WorkItem,
+): Pick<
+  Worklog,
+  | "budgetServiceId"
+  | "billingModelSnapshot"
+  | "currencyCodeSnapshot"
+  | "billableRateMinorPerHourSnapshot"
+  | "costRateMinorPerHourSnapshot"
+> | Record<string, never> {
+  if (!workItem.budgetServiceId) return {};
+  const service = state.budgetServices.find(
+    (candidate) => candidate.id === workItem.budgetServiceId,
+  );
+  if (!service || service.archivedAt) return {};
+  const budget = state.projectBudgets.find(
+    (candidate) => candidate.id === service.projectBudgetId,
+  );
+  if (!budget || budget.projectId !== workItem.projectId) return {};
+  return {
+    budgetServiceId: service.id,
+    billingModelSnapshot: service.billingModel,
+    currencyCodeSnapshot: budget.currencyCode,
+    billableRateMinorPerHourSnapshot: service.billableRateMinorPerHour,
+    costRateMinorPerHourSnapshot: service.costRateMinorPerHour,
+  };
+}
+
 function logWork(
   state: DomainState,
   actorId: EntityId,
@@ -2503,10 +3228,12 @@ function logWork(
     createdAt: timestamp,
     updatedAt: timestamp,
     workItemId,
+    projectId: workItem.projectId,
     authorId: actorId,
     workDate,
     durationMinutes: input.durationMinutes,
     description: compactOptionalText(input.description),
+    ...getWorklogFinancialSnapshot(state, workItem),
   };
   if (state.worklogs.some((candidate) => candidate.id === worklog.id)) {
     throw new DomainError("INVALID_INPUT", "Запись времени с таким id уже существует.", {
@@ -2542,10 +3269,14 @@ function logWork(
     eventType: "WORKLOG_CREATED",
     after: {
       workItemId,
+      projectId: worklog.projectId,
       authorId: actorId,
       workDate,
       durationMinutes: worklog.durationMinutes,
       remainingEstimateMinutes,
+      budgetServiceId: worklog.budgetServiceId,
+      billingModelSnapshot: worklog.billingModelSnapshot,
+      currencyCodeSnapshot: worklog.currencyCodeSnapshot,
     },
   });
 }
@@ -3012,6 +3743,7 @@ function createResourceBooking(
     projectId: input.projectId,
     userId: input.userId,
     workItemId: input.workItemId,
+    budgetServiceId: input.budgetServiceId,
     title: compactOptionalText(input.title),
     startDate: input.startDate,
     endDate: input.endDate,
@@ -3024,6 +3756,13 @@ function createResourceBooking(
       "DUPLICATE_KEY",
       "Бронирование ресурса с таким идентификатором уже существует.",
       { bookingId: booking.id },
+    );
+  }
+  if (booking.budgetServiceId) {
+    assertActiveServiceForProject(
+      state,
+      booking.budgetServiceId,
+      booking.projectId,
     );
   }
   const candidateState: DomainState = {
@@ -3043,6 +3782,7 @@ function createResourceBooking(
       projectId: booking.projectId,
       userId: booking.userId,
       workItemId: booking.workItemId,
+      budgetServiceId: booking.budgetServiceId,
       title: booking.title,
       startDate: booking.startDate,
       endDate: booking.endDate,
@@ -3071,6 +3811,10 @@ function updateResourceBooking(
     if (input.workItemId === null) delete candidate.workItemId;
     else candidate.workItemId = input.workItemId;
   }
+  if ("budgetServiceId" in input) {
+    if (input.budgetServiceId === null) delete candidate.budgetServiceId;
+    else candidate.budgetServiceId = input.budgetServiceId;
+  }
   if ("title" in input) {
     const title = compactOptionalText(input.title);
     if (title === undefined) delete candidate.title;
@@ -3090,6 +3834,7 @@ function updateResourceBooking(
     candidate.projectId !== current.projectId ||
     candidate.userId !== current.userId ||
     candidate.workItemId !== current.workItemId ||
+    candidate.budgetServiceId !== current.budgetServiceId ||
     candidate.title !== current.title ||
     candidate.startDate !== current.startDate ||
     candidate.endDate !== current.endDate ||
@@ -3107,6 +3852,17 @@ function updateResourceBooking(
     );
   }
   assertProjectAcceptsResourceChanges(project);
+  if (
+    candidate.budgetServiceId &&
+    (candidate.budgetServiceId !== current.budgetServiceId ||
+      candidate.projectId !== current.projectId)
+  ) {
+    assertActiveServiceForProject(
+      state,
+      candidate.budgetServiceId,
+      candidate.projectId,
+    );
+  }
   if (candidate.userId !== current.userId) {
     assertSchedulableResourceMember(
       state,
@@ -3133,6 +3889,7 @@ function updateResourceBooking(
       projectId: current.projectId,
       userId: current.userId,
       workItemId: current.workItemId,
+      budgetServiceId: current.budgetServiceId,
       title: current.title,
       startDate: current.startDate,
       endDate: current.endDate,
@@ -3144,6 +3901,7 @@ function updateResourceBooking(
       projectId: candidate.projectId,
       userId: candidate.userId,
       workItemId: candidate.workItemId,
+      budgetServiceId: candidate.budgetServiceId,
       title: candidate.title,
       startDate: candidate.startDate,
       endDate: candidate.endDate,
@@ -4562,6 +5320,82 @@ export function applyDomainCommand(
       break;
     case "ARCHIVE_PROJECT":
       nextState = archiveProject(state, command.actorId, command.projectId, context);
+      break;
+    case "CREATE_CLIENT_COMPANY":
+      nextState = createClientCompany(
+        state,
+        command.actorId,
+        command.input,
+        context,
+      );
+      break;
+    case "UPDATE_CLIENT_COMPANY":
+      nextState = updateClientCompany(
+        state,
+        command.actorId,
+        command.clientCompanyId,
+        command.input,
+        context,
+      );
+      break;
+    case "ARCHIVE_CLIENT_COMPANY":
+      nextState = archiveClientCompany(
+        state,
+        command.actorId,
+        command.clientCompanyId,
+        context,
+      );
+      break;
+    case "UPSERT_PROJECT_BUDGET":
+      nextState = upsertProjectBudget(
+        state,
+        command.actorId,
+        command.input,
+        context,
+      );
+      break;
+    case "CREATE_BUDGET_SERVICE":
+      nextState = createBudgetService(
+        state,
+        command.actorId,
+        command.input,
+        context,
+      );
+      break;
+    case "UPDATE_BUDGET_SERVICE":
+      nextState = updateBudgetService(
+        state,
+        command.actorId,
+        command.budgetServiceId,
+        command.input,
+        context,
+      );
+      break;
+    case "ARCHIVE_BUDGET_SERVICE":
+      nextState = archiveBudgetService(
+        state,
+        command.actorId,
+        command.budgetServiceId,
+        context,
+      );
+      break;
+    case "ASSIGN_WORK_ITEM_BUDGET_SERVICE":
+      nextState = assignWorkItemBudgetService(
+        state,
+        command.actorId,
+        command.workItemId,
+        command.budgetServiceId,
+        context,
+      );
+      break;
+    case "ASSIGN_RESOURCE_BOOKING_BUDGET_SERVICE":
+      nextState = assignResourceBookingBudgetService(
+        state,
+        command.actorId,
+        command.bookingId,
+        command.budgetServiceId,
+        context,
+      );
       break;
     case "CREATE_STAGE":
       nextState = createStage(state, command.actorId, command.input, context);

@@ -97,7 +97,7 @@ describe("PostgresSharedStateStore schema migration", () => {
   it("stores and replays a no-op receipt without updating the shared row", async () => {
     fakeDb.row = {
       revision: 13,
-      schema_version: 5,
+      schema_version: 6,
       state: seed(),
       updated_at: "2026-07-14T11:00:00.000Z",
     };
@@ -156,9 +156,9 @@ describe("PostgresSharedStateStore schema migration", () => {
 
     await store.initialize(seed());
 
-    expect(fakeDb.row).toMatchObject({ revision: 8, schema_version: 5 });
+    expect(fakeDb.row).toMatchObject({ revision: 8, schema_version: 6 });
     expect(fakeDb.row?.state).toMatchObject({
-      schemaVersion: 5,
+      schemaVersion: 6,
       resourceAbsences: [],
       workItemAttachments: [],
       projectDecisions: [],
@@ -180,10 +180,54 @@ describe("PostgresSharedStateStore schema migration", () => {
     await store.close();
   });
 
+  it("migrates the PREPROD v5 row to v6 with one revision and no invented finance values", async () => {
+    const legacy = structuredClone(seed()) as unknown as Record<string, unknown>;
+    legacy.schemaVersion = 5;
+    delete legacy.clientCompanies;
+    delete legacy.projectBudgets;
+    delete legacy.budgetServices;
+    for (const worklog of legacy.worklogs as Array<Record<string, unknown>>) {
+      delete worklog.projectId;
+    }
+    fakeDb.row = {
+      revision: 21,
+      schema_version: 5,
+      state: legacy,
+      updated_at: "2026-07-14T11:00:00.000Z",
+    };
+    const store = new PostgresSharedStateStore({
+      connectionString: "postgresql://test:test@localhost/test",
+    });
+
+    await store.initialize(seed());
+
+    expect(fakeDb.row).toMatchObject({ revision: 22, schema_version: 6 });
+    const migrated = fakeDb.row?.state as ReturnType<typeof seed>;
+    expect(migrated.clientCompanies).toEqual([]);
+    expect(migrated.projectBudgets).toEqual([]);
+    expect(migrated.budgetServices).toEqual([]);
+    expect(
+      migrated.worklogs.every((worklog) => {
+        const item = migrated.workItems.find(
+          (candidate) => candidate.id === worklog.workItemId,
+        );
+        return (
+          worklog.projectId === item?.projectId &&
+          worklog.budgetServiceId === undefined &&
+          worklog.currencyCodeSnapshot === undefined
+        );
+      }),
+    ).toBe(true);
+    expect(
+      fakeDb.clientSql.filter((sql) => sql.startsWith("update inf_shared_state")),
+    ).toHaveLength(1);
+    await store.close();
+  });
+
   it("does not increment the revision when the primary row is already current", async () => {
     fakeDb.row = {
       revision: 11,
-      schema_version: 5,
+      schema_version: 6,
       state: seed(),
       updated_at: "2026-07-14T11:00:00.000Z",
     };
