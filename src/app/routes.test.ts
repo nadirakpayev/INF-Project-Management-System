@@ -17,6 +17,11 @@ describe("app routes", () => {
       projectKey: "PM",
       projectTab: "TIMELINE",
     });
+    expect(parseAppRoute("/projects/PM/decisions")).toEqual({
+      section: "PROJECT",
+      projectKey: "PM",
+      projectTab: "DECISIONS",
+    });
     expect(parseAppRoute("/browse/PM-7", "?view=dialog")).toEqual({
       section: "PROJECT",
       taskViewMode: "DIALOG",
@@ -28,6 +33,9 @@ describe("app routes", () => {
     expect(sectionRoutePath("INBOX")).toBe("/inbox");
     expect(projectRoutePath("INF PM", "WORKLOAD")).toBe(
       "/projects/INF%20PM/resources",
+    );
+    expect(projectRoutePath("INF PM", "DECISIONS")).toBe(
+      "/projects/INF%20PM/decisions",
     );
     expect(workItemRoutePath("PM-7", "PANEL")).toBe(
       "/browse/PM-7?view=panel",

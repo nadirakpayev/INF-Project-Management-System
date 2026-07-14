@@ -24,6 +24,8 @@ async function startServer(): Promise<void> {
     const app = buildApp({
       store,
       allowSharedStateReplace: config.allowSharedStateReplace,
+      attachmentRetentionHours: config.attachmentRetentionHours,
+      attachmentStorageRoot: config.attachmentStorageRoot,
       bodyLimitBytes: config.bodyLimitBytes,
       connectionTimeoutMs: config.connectionTimeoutMs,
       gitSha: config.gitSha,

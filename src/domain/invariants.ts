@@ -21,11 +21,17 @@ import type {
   ProjectStage,
   ResourceAbsence,
   ResourceBooking,
+  ProjectDecision,
   SavedViewFilterField,
   SavedViewFilterOperator,
   SavedWorkItemView,
   User,
   WorkItem,
+  WorkItemApprovalRequest,
+  WorkItemApprovalResponse,
+  WorkItemAttachment,
+  WorkItemChecklist,
+  WorkItemChecklistItem,
 } from "./types";
 import {
   DOMAIN_SCHEMA_VERSION,
@@ -39,7 +45,21 @@ import {
   MAX_RESOURCE_NOTES_LENGTH,
   MAX_RESOURCE_BOOKING_SPAN_DAYS,
   MAX_RESOURCE_TITLE_LENGTH,
+  MAX_APPROVAL_RESPONSE_COMMENT_LENGTH,
+  MAX_PROJECT_DECISION_DESCRIPTION_LENGTH,
+  MAX_PROJECT_DECISION_TITLE_LENGTH,
+  MAX_WORK_ITEM_APPROVERS,
+  MAX_WORK_ITEM_ATTACHMENT_FILE_NAME_LENGTH,
+  MAX_WORK_ITEM_ATTACHMENT_SIZE_BYTES,
+  MAX_WORK_ITEM_ATTACHMENTS,
+  MAX_WORK_ITEM_ATTACHMENTS_SIZE_BYTES,
+  MAX_WORK_ITEM_CHECKLIST_ITEM_TEXT_LENGTH,
+  MAX_WORK_ITEM_CHECKLIST_ITEMS_PER_CHECKLIST,
+  MAX_WORK_ITEM_CHECKLISTS,
+  MAX_WORK_ITEM_CHECKLIST_ITEMS_PER_WORK_ITEM,
+  MAX_WORK_ITEM_CHECKLIST_TITLE_LENGTH,
   NOTIFICATION_KINDS,
+  PROJECT_DECISION_STATUSES,
   RESOURCE_ABSENCE_KINDS,
   RESOURCE_BOOKING_STATUSES,
   SAVED_VIEW_FILTER_FIELDS,
@@ -49,10 +69,17 @@ import {
   SAVED_VIEW_VISIBILITIES,
   SORT_DIRECTIONS,
   USER_STATUSES,
+  WORK_ITEM_APPROVAL_DECISIONS,
+  WORK_ITEM_APPROVAL_STATUSES,
   WORKSPACE_ROLES,
 } from "./types";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const ATTACHMENT_CONTENT_TYPE_PATTERN =
+  /^[!#$%&'*+.^_`|~0-9A-Za-z-]+\/[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+const LOCAL_ATTACHMENT_STORAGE_KEY_PATTERN = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
+const SERVER_ATTACHMENT_STORAGE_KEY_PATTERN =
+  /^blobs\/[a-f0-9]{2}\/att-[a-f0-9]{32}\.blob$/;
 
 const CYRILLIC_TO_LATIN: Record<string, string> = {
   А: "A", Б: "B", В: "V", Г: "G", Д: "D", Е: "E", Ё: "E",
@@ -964,6 +991,400 @@ function assertSavedWorkItemViewValid(
   }
 }
 
+function assertCollaborationEntityTimestamps(
+  entity: { id: EntityId; createdAt: string; updatedAt: string },
+  label: string,
+): void {
+  const createdAt = Date.parse(entity.createdAt);
+  const updatedAt = Date.parse(entity.updatedAt);
+  if (
+    Number.isNaN(createdAt) ||
+    Number.isNaN(updatedAt) ||
+    updatedAt < createdAt
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      `${label} содержит некорректные временные метки.`,
+      { entityId: entity.id },
+    );
+  }
+}
+
+function assertWorkspaceParticipant(
+  state: DomainState,
+  userId: EntityId,
+  workspaceId: EntityId,
+  details: Record<string, unknown>,
+): void {
+  if (
+    !state.users.some((user) => user.id === userId) ||
+    !state.workspaceMembers.some(
+      (member) =>
+        member.workspaceId === workspaceId && member.userId === userId,
+    )
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Связанный пользователь не состоит в рабочей области проекта.",
+      { ...details, userId, workspaceId },
+    );
+  }
+}
+
+export function assertWorkItemAttachmentValid(
+  state: DomainState,
+  attachment: WorkItemAttachment,
+): void {
+  const workItem = getWorkItemOrThrow(state, attachment.workItemId);
+  const project = getProjectOrThrow(state, workItem.projectId);
+  assertCollaborationEntityTimestamps(attachment, "Вложение");
+  assertWorkspaceParticipant(
+    state,
+    attachment.uploaderId,
+    project.workspaceId,
+    { attachmentId: attachment.id },
+  );
+  if (
+    attachment.fileName !== attachment.fileName.trim() ||
+    !attachment.fileName ||
+    attachment.fileName === "." ||
+    attachment.fileName === ".." ||
+    attachment.fileName.length > MAX_WORK_ITEM_ATTACHMENT_FILE_NAME_LENGTH ||
+    [...attachment.fileName].some(
+      (character) =>
+        character.charCodeAt(0) < 32 || character === "/" || character === "\\",
+    )
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Имя файла вложения некорректно.",
+      { attachmentId: attachment.id },
+    );
+  }
+  if (
+    attachment.contentType.length > 127 ||
+    !ATTACHMENT_CONTENT_TYPE_PATTERN.test(attachment.contentType)
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Тип содержимого вложения некорректен.",
+      { attachmentId: attachment.id },
+    );
+  }
+  if (
+    !Number.isSafeInteger(attachment.sizeBytes) ||
+    attachment.sizeBytes <= 0 ||
+    attachment.sizeBytes > MAX_WORK_ITEM_ATTACHMENT_SIZE_BYTES
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Размер вложения некорректен.",
+      { attachmentId: attachment.id, sizeBytes: attachment.sizeBytes },
+    );
+  }
+  if (!/^[a-f0-9]{64}$/.test(attachment.sha256)) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Контрольная сумма вложения некорректна.",
+      { attachmentId: attachment.id },
+    );
+  }
+  if (
+    !LOCAL_ATTACHMENT_STORAGE_KEY_PATTERN.test(attachment.storageKey) &&
+    !SERVER_ATTACHMENT_STORAGE_KEY_PATTERN.test(attachment.storageKey)
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Ключ хранения вложения некорректен.",
+      { attachmentId: attachment.id },
+    );
+  }
+}
+
+export function assertWorkItemChecklistValid(
+  state: DomainState,
+  checklist: WorkItemChecklist,
+): void {
+  getWorkItemOrThrow(state, checklist.workItemId);
+  assertCollaborationEntityTimestamps(checklist, "Чек-лист");
+  if (
+    checklist.title !== checklist.title.trim() ||
+    !checklist.title ||
+    checklist.title.length > MAX_WORK_ITEM_CHECKLIST_TITLE_LENGTH
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Название чек-листа некорректно.",
+      { checklistId: checklist.id },
+    );
+  }
+}
+
+export function assertWorkItemChecklistItemValid(
+  state: DomainState,
+  item: WorkItemChecklistItem,
+): void {
+  const checklist = state.workItemChecklists.find(
+    (candidate) => candidate.id === item.checklistId,
+  );
+  if (!checklist) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Элемент ссылается на отсутствующий чек-лист.",
+      { checklistItemId: item.id, checklistId: item.checklistId },
+    );
+  }
+  assertCollaborationEntityTimestamps(item, "Элемент чек-листа");
+  if (
+    item.text !== item.text.trim() ||
+    !item.text ||
+    item.text.length > MAX_WORK_ITEM_CHECKLIST_ITEM_TEXT_LENGTH
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Текст элемента чек-листа некорректен.",
+      { checklistItemId: item.id },
+    );
+  }
+  if (!Number.isSafeInteger(item.position) || item.position < 0) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Позиция элемента чек-листа некорректна.",
+      { checklistItemId: item.id, position: item.position },
+    );
+  }
+  if ((item.completedAt === undefined) !== (item.completedById === undefined)) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Для выполненного элемента чек-листа нужны автор и время выполнения.",
+      { checklistItemId: item.id },
+    );
+  }
+  if (item.completedAt && Number.isNaN(Date.parse(item.completedAt))) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Время выполнения элемента чек-листа некорректно.",
+      { checklistItemId: item.id },
+    );
+  }
+  if (item.completedById) {
+    const workItem = getWorkItemOrThrow(state, checklist.workItemId);
+    const project = getProjectOrThrow(state, workItem.projectId);
+    assertWorkspaceParticipant(
+      state,
+      item.completedById,
+      project.workspaceId,
+      { checklistItemId: item.id },
+    );
+  }
+}
+
+export function assertWorkItemApprovalRequestValid(
+  state: DomainState,
+  request: WorkItemApprovalRequest,
+): void {
+  const workItem = getWorkItemOrThrow(state, request.workItemId);
+  const project = getProjectOrThrow(state, workItem.projectId);
+  assertCollaborationEntityTimestamps(request, "Запрос согласования");
+  assertWorkspaceParticipant(
+    state,
+    request.requesterId,
+    project.workspaceId,
+    { approvalRequestId: request.id },
+  );
+  if (
+    !Array.isArray(request.approverIds) ||
+    request.approverIds.length < 1 ||
+    request.approverIds.length > MAX_WORK_ITEM_APPROVERS ||
+    new Set(request.approverIds).size !== request.approverIds.length ||
+    request.approverIds.includes(request.requesterId)
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Список согласующих некорректен.",
+      { approvalRequestId: request.id },
+    );
+  }
+  for (const approverId of request.approverIds) {
+    assertWorkspaceParticipant(state, approverId, project.workspaceId, {
+      approvalRequestId: request.id,
+    });
+  }
+  if (!WORK_ITEM_APPROVAL_STATUSES.includes(request.status)) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Статус согласования не поддерживается.",
+      { approvalRequestId: request.id, status: request.status },
+    );
+  }
+  const responses = state.workItemApprovalResponses.filter(
+    (response) => response.approvalRequestId === request.id,
+  );
+  const approvedCount = responses.filter(
+    (response) => response.decision === "APPROVED",
+  ).length;
+  const hasRejection = responses.some(
+    (response) => response.decision === "REJECTED",
+  );
+  if (request.status === "PENDING") {
+    if (request.resolvedAt || hasRejection || approvedCount >= request.approverIds.length) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Ожидающее согласование содержит терминальный результат.",
+        { approvalRequestId: request.id },
+      );
+    }
+  } else {
+    if (!request.resolvedAt || Number.isNaN(Date.parse(request.resolvedAt))) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Завершённое согласование не содержит корректного времени завершения.",
+        { approvalRequestId: request.id },
+      );
+    }
+    if (
+      (request.status === "APPROVED" &&
+        (hasRejection || approvedCount !== request.approverIds.length)) ||
+      (request.status === "REJECTED" && !hasRejection) ||
+      (request.status === "CANCELED" && hasRejection)
+    ) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Ответы согласующих не соответствуют статусу запроса.",
+        { approvalRequestId: request.id, status: request.status },
+      );
+    }
+  }
+}
+
+export function assertWorkItemApprovalResponseValid(
+  state: DomainState,
+  response: WorkItemApprovalResponse,
+): void {
+  const request = state.workItemApprovalRequests.find(
+    (candidate) => candidate.id === response.approvalRequestId,
+  );
+  if (!request || !request.approverIds.includes(response.approverId)) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Ответ принадлежит отсутствующему запросу или недоступному согласующему.",
+      { approvalResponseId: response.id },
+    );
+  }
+  assertCollaborationEntityTimestamps(response, "Ответ на согласование");
+  if (!WORK_ITEM_APPROVAL_DECISIONS.includes(response.decision)) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Решение согласующего не поддерживается.",
+      { approvalResponseId: response.id, decision: response.decision },
+    );
+  }
+  if (
+    response.comment !== undefined &&
+    (response.comment !== response.comment.trim() ||
+      !response.comment ||
+      response.comment.length > MAX_APPROVAL_RESPONSE_COMMENT_LENGTH)
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Комментарий согласующего некорректен.",
+      { approvalResponseId: response.id },
+    );
+  }
+}
+
+export function assertProjectDecisionValid(
+  state: DomainState,
+  decision: ProjectDecision,
+): void {
+  const project = getProjectOrThrow(state, decision.projectId);
+  assertCollaborationEntityTimestamps(decision, "Решение проекта");
+  assertWorkspaceParticipant(
+    state,
+    decision.decidedById,
+    project.workspaceId,
+    { decisionId: decision.id },
+  );
+  if (
+    decision.title !== decision.title.trim() ||
+    !decision.title ||
+    decision.title.length > MAX_PROJECT_DECISION_TITLE_LENGTH ||
+    (decision.description !== undefined &&
+      (decision.description !== decision.description.trim() ||
+        !decision.description ||
+        decision.description.length > MAX_PROJECT_DECISION_DESCRIPTION_LENGTH))
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Содержание решения проекта некорректно.",
+      { decisionId: decision.id },
+    );
+  }
+  if (
+    !PROJECT_DECISION_STATUSES.includes(decision.status) ||
+    Number.isNaN(Date.parse(decision.decidedAt))
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Статус или время решения проекта некорректны.",
+      { decisionId: decision.id },
+    );
+  }
+  const linkedWorkItem = decision.linkedWorkItemId
+    ? getWorkItemOrThrow(state, decision.linkedWorkItemId)
+    : undefined;
+  const linkedProject = linkedWorkItem
+    ? getProjectOrThrow(state, linkedWorkItem.projectId)
+    : undefined;
+  if (linkedProject && linkedProject.workspaceId !== project.workspaceId) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Связанная задача принадлежит другой рабочей области.",
+      { decisionId: decision.id, linkedWorkItemId: decision.linkedWorkItemId },
+    );
+  }
+  if (decision.approvalRequestId) {
+    const approval = state.workItemApprovalRequests.find(
+      (candidate) => candidate.id === decision.approvalRequestId,
+    );
+    const approvalWorkItem = approval
+      ? getWorkItemOrThrow(state, approval.workItemId)
+      : undefined;
+    const approvalProject = approvalWorkItem
+      ? getProjectOrThrow(state, approvalWorkItem.projectId)
+      : undefined;
+    if (
+      !approval ||
+      approval.status === "PENDING" ||
+      approvalProject?.workspaceId !== project.workspaceId ||
+      (linkedWorkItem && approval.workItemId !== linkedWorkItem.id)
+    ) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Решение ссылается на недоступное или незавершённое согласование.",
+        { decisionId: decision.id, approvalRequestId: decision.approvalRequestId },
+      );
+    }
+  }
+  if (decision.supersedesDecisionId) {
+    const previous = state.projectDecisions.find(
+      (candidate) => candidate.id === decision.supersedesDecisionId,
+    );
+    if (
+      !previous ||
+      previous.id === decision.id ||
+      previous.projectId !== decision.projectId ||
+      previous.status !== "SUPERSEDED"
+    ) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Связь замены решения проекта некорректна.",
+        { decisionId: decision.id, supersedesDecisionId: decision.supersedesDecisionId },
+      );
+    }
+  }
+}
+
 export function assertDomainStateIntegrity(state: DomainState): void {
   if (state.schemaVersion !== DOMAIN_SCHEMA_VERSION) {
     throw new DomainError(
@@ -1010,6 +1431,19 @@ export function assertDomainStateIntegrity(state: DomainState): void {
     throw new DomainError(
       "CORRUPTED_STATE",
       "Коллекции планирования ресурсов имеют некорректный формат.",
+    );
+  }
+  if (
+    !Array.isArray(state.workItemAttachments) ||
+    !Array.isArray(state.workItemChecklists) ||
+    !Array.isArray(state.workItemChecklistItems) ||
+    !Array.isArray(state.workItemApprovalRequests) ||
+    !Array.isArray(state.workItemApprovalResponses) ||
+    !Array.isArray(state.projectDecisions)
+  ) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Коллекции совместной работы имеют некорректный формат.",
     );
   }
   const notifications = state.notifications ?? [];
@@ -1067,6 +1501,30 @@ export function assertDomainStateIntegrity(state: DomainState): void {
     {
       name: "resourceAbsences",
       ids: state.resourceAbsences.map((item) => item.id),
+    },
+    {
+      name: "workItemAttachments",
+      ids: state.workItemAttachments.map((item) => item.id),
+    },
+    {
+      name: "workItemChecklists",
+      ids: state.workItemChecklists.map((item) => item.id),
+    },
+    {
+      name: "workItemChecklistItems",
+      ids: state.workItemChecklistItems.map((item) => item.id),
+    },
+    {
+      name: "workItemApprovalRequests",
+      ids: state.workItemApprovalRequests.map((item) => item.id),
+    },
+    {
+      name: "workItemApprovalResponses",
+      ids: state.workItemApprovalResponses.map((item) => item.id),
+    },
+    {
+      name: "projectDecisions",
+      ids: state.projectDecisions.map((item) => item.id),
     },
   ];
   for (const collection of collections) {
@@ -1247,6 +1705,157 @@ export function assertDomainStateIntegrity(state: DomainState): void {
   }
   for (const absence of state.resourceAbsences) {
     assertResourceAbsenceValid(state, absence);
+  }
+  const attachmentStorageKeys = new Set<string>();
+  for (const attachment of state.workItemAttachments) {
+    assertWorkItemAttachmentValid(state, attachment);
+    if (attachmentStorageKeys.has(attachment.storageKey)) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Ключ хранения вложения должен быть уникальным.",
+        { storageKey: attachment.storageKey },
+      );
+    }
+    attachmentStorageKeys.add(attachment.storageKey);
+  }
+  for (const workItem of state.workItems) {
+    const attachments = state.workItemAttachments.filter(
+      (attachment) => attachment.workItemId === workItem.id,
+    );
+    const totalAttachmentBytes = attachments.reduce(
+      (total, attachment) => total + attachment.sizeBytes,
+      0,
+    );
+    if (
+      attachments.length > MAX_WORK_ITEM_ATTACHMENTS ||
+      totalAttachmentBytes > MAX_WORK_ITEM_ATTACHMENTS_SIZE_BYTES
+    ) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Для задачи превышён лимит количества или размера вложений.",
+        {
+          workItemId: workItem.id,
+          attachmentCount: attachments.length,
+          totalAttachmentBytes,
+        },
+      );
+    }
+  }
+
+  for (const checklist of state.workItemChecklists) {
+    assertWorkItemChecklistValid(state, checklist);
+  }
+  for (const checklistItem of state.workItemChecklistItems) {
+    assertWorkItemChecklistItemValid(state, checklistItem);
+  }
+  for (const workItem of state.workItems) {
+    const checklists = state.workItemChecklists.filter(
+      (checklist) => checklist.workItemId === workItem.id,
+    );
+    const checklistIds = new Set(checklists.map((checklist) => checklist.id));
+    const itemCount = state.workItemChecklistItems.filter((item) =>
+      checklistIds.has(item.checklistId),
+    ).length;
+    if (
+      checklists.length > MAX_WORK_ITEM_CHECKLISTS ||
+      itemCount > MAX_WORK_ITEM_CHECKLIST_ITEMS_PER_WORK_ITEM
+    ) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Для задачи превышён лимит чек-листов или их элементов.",
+        { workItemId: workItem.id, checklistCount: checklists.length, itemCount },
+      );
+    }
+  }
+  for (const checklist of state.workItemChecklists) {
+    const items = state.workItemChecklistItems
+      .filter((item) => item.checklistId === checklist.id)
+      .sort((left, right) => left.position - right.position);
+    if (
+      items.length > MAX_WORK_ITEM_CHECKLIST_ITEMS_PER_CHECKLIST ||
+      items.some((item, index) => item.position !== index)
+    ) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Позиции или количество элементов чек-листа некорректны.",
+        { checklistId: checklist.id },
+      );
+    }
+  }
+
+  const pendingApprovalWorkItemIds = new Set<EntityId>();
+  for (const request of state.workItemApprovalRequests) {
+    if (request.status === "PENDING") {
+      if (pendingApprovalWorkItemIds.has(request.workItemId)) {
+        throw new DomainError(
+          "CORRUPTED_STATE",
+          "У задачи может быть только один ожидающий запрос согласования.",
+          { workItemId: request.workItemId },
+        );
+      }
+      pendingApprovalWorkItemIds.add(request.workItemId);
+    }
+  }
+  const approvalResponseKeys = new Set<string>();
+  for (const response of state.workItemApprovalResponses) {
+    assertWorkItemApprovalResponseValid(state, response);
+    const responseKey = `${response.approvalRequestId}:${response.approverId}`;
+    if (approvalResponseKeys.has(responseKey)) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Согласующий может ответить на запрос только один раз.",
+        {
+          approvalRequestId: response.approvalRequestId,
+          approverId: response.approverId,
+        },
+      );
+    }
+    approvalResponseKeys.add(responseKey);
+  }
+  for (const request of state.workItemApprovalRequests) {
+    assertWorkItemApprovalRequestValid(state, request);
+  }
+
+  const supersededDecisionIds = new Set<EntityId>();
+  for (const decision of state.projectDecisions) {
+    assertProjectDecisionValid(state, decision);
+    if (decision.supersedesDecisionId) {
+      if (supersededDecisionIds.has(decision.supersedesDecisionId)) {
+        throw new DomainError(
+          "CORRUPTED_STATE",
+          "Решение проекта нельзя заменить больше одного раза.",
+          { supersedesDecisionId: decision.supersedesDecisionId },
+        );
+      }
+      supersededDecisionIds.add(decision.supersedesDecisionId);
+    }
+  }
+  for (const decision of state.projectDecisions) {
+    if (
+      (decision.status === "SUPERSEDED") !==
+      supersededDecisionIds.has(decision.id)
+    ) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Статус решения не соответствует журналу замен.",
+        { decisionId: decision.id },
+      );
+    }
+    const visited = new Set<EntityId>([decision.id]);
+    let cursor = decision.supersedesDecisionId;
+    while (cursor) {
+      if (visited.has(cursor)) {
+        throw new DomainError(
+          "CORRUPTED_STATE",
+          "Журнал решений содержит цикл замен.",
+          { decisionId: decision.id },
+        );
+      }
+      visited.add(cursor);
+      cursor = state.projectDecisions.find(
+        (candidate) => candidate.id === cursor,
+      )?.supersedesDecisionId;
+    }
   }
   for (const comment of state.comments) {
     getWorkItemOrThrow(state, comment.workItemId);

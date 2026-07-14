@@ -20,6 +20,14 @@ if [[ ${EUID} -ne 0 ]]; then
 fi
 
 mkdir -p "${releases_dir}" "${shared_dir}"
+install -d -m 0700 "${shared_dir}/attachments"
+if [[ ${EUID} -eq 0 ]]; then
+  chown --reference="${shared_dir}" "${shared_dir}/attachments"
+fi
+export APP_RUNTIME_UID
+export APP_RUNTIME_GID
+APP_RUNTIME_UID=$(stat -c '%u' "${shared_dir}")
+APP_RUNTIME_GID=$(stat -c '%g' "${shared_dir}")
 
 lock_wait_seconds=${INF_PROJECT_LIFECYCLE_LOCK_WAIT_SECONDS:-900}
 if [[ ! ${lock_wait_seconds} =~ ^[0-9]+$ ]] || (( lock_wait_seconds < 1 )); then
@@ -113,6 +121,7 @@ POSTGRES_USER=inf_project
 POSTGRES_PASSWORD=${database_password}
 APP_PORT=8080
 ALLOW_SHARED_STATE_REPLACE=false
+ATTACHMENT_RETENTION_HOURS=168
 BODY_LIMIT_BYTES=5242880
 COMMAND_RECEIPT_MAX_ROWS=10000
 COMMAND_RECEIPT_RETENTION_HOURS=168

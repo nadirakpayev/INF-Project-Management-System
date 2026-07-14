@@ -29,6 +29,7 @@ const PROJECT_TAB_PATHS: Record<ProjectTab, string> = {
   LIST: "list",
   TIMELINE: "timeline",
   WORKLOAD: "resources",
+  DECISIONS: "decisions",
   OVERVIEW: "overview",
 };
 

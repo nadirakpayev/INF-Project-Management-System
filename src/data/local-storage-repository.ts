@@ -96,6 +96,7 @@ function decodeEnvelope(raw: string): DecodedState {
     parsed.version === STORAGE_ENVELOPE_VERSION && "data" in parsed
       ? parsed.data
       : parsed.schemaVersion === DOMAIN_SCHEMA_VERSION ||
+          parsed.schemaVersion === 4 ||
           parsed.schemaVersion === 3 ||
           parsed.schemaVersion === 2 ||
           parsed.schemaVersion === 1
@@ -131,6 +132,14 @@ function decodeEnvelope(raw: string): DecodedState {
     "activityEvents",
     "savedWorkItemViews",
     "savedViewFavorites",
+    "resourceBookings",
+    "resourceAbsences",
+    "workItemAttachments",
+    "workItemChecklists",
+    "workItemChecklistItems",
+    "workItemApprovalRequests",
+    "workItemApprovalResponses",
+    "projectDecisions",
   ];
   if (
     typeof migratedCandidate.currentUserId !== "string" ||

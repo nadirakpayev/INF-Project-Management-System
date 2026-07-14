@@ -1930,6 +1930,8 @@
     "title properties"
     "description properties"
     "hierarchy properties"
+    "resource properties"
+    "collaboration properties"
     "viewer properties"
     "activity properties";
   align-content: start;
@@ -2901,6 +2903,8 @@
     "title"
     "description"
     "hierarchy"
+    "resource"
+    "collaboration"
     "properties"
     "viewer"
     "activity";
@@ -3042,6 +3046,8 @@
       "title"
       "description"
       "hierarchy"
+      "resource"
+      "collaboration"
       "properties"
       "viewer"
       "activity";

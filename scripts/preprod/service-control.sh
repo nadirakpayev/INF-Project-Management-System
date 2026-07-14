@@ -52,6 +52,11 @@ if [[ ! -d ${shared_dir} ]]; then
   exit 1
 fi
 
+export APP_RUNTIME_UID
+export APP_RUNTIME_GID
+APP_RUNTIME_UID=$(stat -c '%u' "${shared_dir}")
+APP_RUNTIME_GID=$(stat -c '%g' "${shared_dir}")
+
 exec {lifecycle_lock_fd}<"${shared_dir}"
 if ! flock -w "${lock_wait_seconds}" "${lifecycle_lock_fd}"; then
   echo "Another PREPROD lifecycle operation is still running." >&2

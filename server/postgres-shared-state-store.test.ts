@@ -97,7 +97,7 @@ describe("PostgresSharedStateStore schema migration", () => {
   it("stores and replays a no-op receipt without updating the shared row", async () => {
     fakeDb.row = {
       revision: 13,
-      schema_version: 4,
+      schema_version: 5,
       state: seed(),
       updated_at: "2026-07-14T11:00:00.000Z",
     };
@@ -139,7 +139,7 @@ describe("PostgresSharedStateStore schema migration", () => {
     await store.close();
   });
 
-  it("locks and migrates the primary v3 JSON row with exactly one revision increment", async () => {
+  it("locks and migrates the primary v3 JSON row to the current schema with exactly one revision increment", async () => {
     const legacy = structuredClone(seed()) as unknown as Record<string, unknown>;
     legacy.schemaVersion = 3;
     delete legacy.resourceBookings;
@@ -156,10 +156,12 @@ describe("PostgresSharedStateStore schema migration", () => {
 
     await store.initialize(seed());
 
-    expect(fakeDb.row).toMatchObject({ revision: 8, schema_version: 4 });
+    expect(fakeDb.row).toMatchObject({ revision: 8, schema_version: 5 });
     expect(fakeDb.row?.state).toMatchObject({
-      schemaVersion: 4,
+      schemaVersion: 5,
       resourceAbsences: [],
+      workItemAttachments: [],
+      projectDecisions: [],
     });
     expect(
       (fakeDb.row?.state as ReturnType<typeof seed>).resourceBookings.find(
@@ -181,7 +183,7 @@ describe("PostgresSharedStateStore schema migration", () => {
   it("does not increment the revision when the primary row is already current", async () => {
     fakeDb.row = {
       revision: 11,
-      schema_version: 4,
+      schema_version: 5,
       state: seed(),
       updated_at: "2026-07-14T11:00:00.000Z",
     };

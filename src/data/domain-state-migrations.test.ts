@@ -14,11 +14,17 @@ function legacyV3(): Record<string, unknown> {
   legacy.schemaVersion = 3;
   delete legacy.resourceBookings;
   delete legacy.resourceAbsences;
+  delete legacy.workItemAttachments;
+  delete legacy.workItemChecklists;
+  delete legacy.workItemChecklistItems;
+  delete legacy.workItemApprovalRequests;
+  delete legacy.workItemApprovalResponses;
+  delete legacy.projectDecisions;
   return legacy;
 }
 
 describe("domain state migrations", () => {
-  it("migrates v3 to v4 deterministically without changing legacy payload", () => {
+  it("migrates v3 through v5 deterministically without changing legacy payload", () => {
     const legacy = legacyV3();
     const untouched = structuredClone(legacy);
 
@@ -26,7 +32,7 @@ describe("domain state migrations", () => {
     const second = migrateDomainState(legacy);
 
     expect(first).toMatchObject({ migrated: true, fromVersion: 3 });
-    expect(first.state.schemaVersion).toBe(4);
+    expect(first.state.schemaVersion).toBe(5);
     expect(first.state.resourceBookings).toEqual(second.state.resourceBookings);
     expect(first.state.resourceAbsences).toEqual([]);
     expect(
@@ -61,7 +67,17 @@ describe("domain state migrations", () => {
       unknown
     >;
     const legacyPayload = structuredClone(legacy);
-    for (const key of ["schemaVersion", "resourceBookings", "resourceAbsences"]) {
+    for (const key of [
+      "schemaVersion",
+      "resourceBookings",
+      "resourceAbsences",
+      "workItemAttachments",
+      "workItemChecklists",
+      "workItemChecklistItems",
+      "workItemApprovalRequests",
+      "workItemApprovalResponses",
+      "projectDecisions",
+    ]) {
       delete migratedPayload[key];
       delete legacyPayload[key];
     }
@@ -116,7 +132,59 @@ describe("domain state migrations", () => {
     ).toBe(false);
   });
 
-  it("applies the complete v1 to v2 to v3 to v4 chain", () => {
+  it("migrates v4 to v5 by adding only six empty collaboration collections", () => {
+    const legacy = structuredClone(createSeedState(now)) as unknown as Record<
+      string,
+      unknown
+    >;
+    legacy.schemaVersion = 4;
+    for (const key of [
+      "workItemAttachments",
+      "workItemChecklists",
+      "workItemChecklistItems",
+      "workItemApprovalRequests",
+      "workItemApprovalResponses",
+      "projectDecisions",
+    ]) {
+      delete legacy[key];
+    }
+    const untouched = structuredClone(legacy);
+
+    const result = migrateDomainState(legacy);
+
+    expect(result).toMatchObject({ migrated: true, fromVersion: 4 });
+    expect(result.state).toMatchObject({
+      schemaVersion: 5,
+      workItemAttachments: [],
+      workItemChecklists: [],
+      workItemChecklistItems: [],
+      workItemApprovalRequests: [],
+      workItemApprovalResponses: [],
+      projectDecisions: [],
+    });
+    const migratedPayload = structuredClone(result.state) as unknown as Record<
+      string,
+      unknown
+    >;
+    for (const key of [
+      "schemaVersion",
+      "workItemAttachments",
+      "workItemChecklists",
+      "workItemChecklistItems",
+      "workItemApprovalRequests",
+      "workItemApprovalResponses",
+      "projectDecisions",
+    ]) {
+      delete migratedPayload[key];
+    }
+    const legacyPayload = structuredClone(legacy);
+    delete legacyPayload.schemaVersion;
+    expect(migratedPayload).toEqual(legacyPayload);
+    expect(legacy).toEqual(untouched);
+    expect(() => assertDomainStateIntegrity(result.state)).not.toThrow();
+  });
+
+  it("applies the complete v1 to v2 to v3 to v4 to v5 chain", () => {
     const legacy = legacyV3();
     legacy.schemaVersion = 1;
     delete legacy.worklogs;
@@ -127,12 +195,18 @@ describe("domain state migrations", () => {
     const result = migrateDomainState(legacy);
 
     expect(result.state).toMatchObject({
-      schemaVersion: 4,
+      schemaVersion: 5,
       worklogs: [],
       activeTimers: [],
       savedWorkItemViews: [],
       savedViewFavorites: [],
       resourceAbsences: [],
+      workItemAttachments: [],
+      workItemChecklists: [],
+      workItemChecklistItems: [],
+      workItemApprovalRequests: [],
+      workItemApprovalResponses: [],
+      projectDecisions: [],
     });
     expect(result.state.resourceBookings.length).toBeGreaterThan(0);
     expect(() => assertDomainStateIntegrity(result.state)).not.toThrow();
@@ -142,13 +216,13 @@ describe("domain state migrations", () => {
     const current = createSeedState(now);
     const result = migrateDomainState(current);
 
-    expect(result).toMatchObject({ migrated: false, fromVersion: 4 });
+    expect(result).toMatchObject({ migrated: false, fromVersion: 5 });
     expect(result.state).toEqual(current);
     expect(result.state).not.toBe(current);
   });
 
   it("rejects unsupported and malformed versions", () => {
-    expect(() => migrateDomainState({ schemaVersion: 5 })).toThrow();
+    expect(() => migrateDomainState({ schemaVersion: 6 })).toThrow();
     expect(() => migrateDomainState({ schemaVersion: "3" })).toThrow();
   });
 });

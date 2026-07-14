@@ -20,6 +20,11 @@ import type {
   SharedStateSnapshot,
   SharedStateStore,
 } from "./shared-state-store";
+import {
+  AttachmentBlobStore,
+  DEFAULT_ATTACHMENT_RETENTION_HOURS,
+} from "./attachment-blob-store";
+import { registerAttachmentRoutes } from "./attachment-routes";
 
 const DEFAULT_BODY_LIMIT_BYTES = 5 * 1024 * 1024;
 const DEFAULT_CONNECTION_TIMEOUT_MS = 15_000;
@@ -33,6 +38,8 @@ const DEFAULT_TRUSTED_PROXY_HOPS = 2;
 export interface BuildAppOptions {
   store: SharedStateStore;
   allowSharedStateReplace?: boolean;
+  attachmentRetentionHours?: number;
+  attachmentStorageRoot?: string;
   bodyLimitBytes?: number;
   connectionTimeoutMs?: number;
   gitSha?: string;
@@ -44,6 +51,25 @@ export interface BuildAppOptions {
   releaseVersion?: string;
   requestTimeoutMs?: number;
   trustedProxyHops?: number;
+}
+
+type RunMutationExclusive = <T>(operation: () => Promise<T>) => Promise<T>;
+
+function createMutationRunner(): RunMutationExclusive {
+  let tail = Promise.resolve();
+  return async <T>(operation: () => Promise<T>): Promise<T> => {
+    const previous = tail;
+    let release!: () => void;
+    tail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      release();
+    }
+  };
 }
 
 interface ApiSnapshot {
@@ -174,6 +200,7 @@ function clientErrorStatus(error: unknown): number | undefined {
 
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const replaceState = options.allowSharedStateReplace ?? false;
+  const runMutationExclusive = createMutationRunner();
   const trustedProxyHops =
     options.trustedProxyHops ?? DEFAULT_TRUSTED_PROXY_HOPS;
   const app = Fastify({
@@ -290,22 +317,36 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       apiSnapshot(await options.store.read(), replaceState),
     );
 
+    if (options.attachmentStorageRoot) {
+      registerAttachmentRoutes(api, {
+        blobStore: new AttachmentBlobStore(
+          options.attachmentStorageRoot,
+          options.attachmentRetentionHours ?? DEFAULT_ATTACHMENT_RETENTION_HOURS,
+        ),
+        replaceState,
+        runMutationExclusive,
+        store: options.store,
+      });
+    }
+
     api.post("/api/commands", async (request, reply) => {
       const commandRequest = validateCommandRequest(request.body);
-      const result = await options.store.applyMutation({
-        requestId: commandRequest.requestId,
-        requestHash: hashCommandRequest(
-          commandRequest.expectedRevision,
-          commandRequest.commands,
-        ),
-        expectedRevision: commandRequest.expectedRevision,
-        apply: (state) =>
-          applyCommandBatch(
-            state,
+      const result = await runMutationExclusive(() =>
+        options.store.applyMutation({
+          requestId: commandRequest.requestId,
+          requestHash: hashCommandRequest(
+            commandRequest.expectedRevision,
             commandRequest.commands,
-            commandRequest.actorId,
           ),
-      });
+          expectedRevision: commandRequest.expectedRevision,
+          apply: (state) =>
+            applyCommandBatch(
+              state,
+              commandRequest.commands,
+              commandRequest.actorId,
+            ),
+        }),
+      );
 
       if (result.kind === "revision-conflict") {
         return reply.code(409).send({
@@ -353,7 +394,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
           "Переданное состояние имеет некорректную структуру.",
         );
       }
-      return apiSnapshot(await options.store.replace(state), replaceState);
+      return apiSnapshot(
+        await runMutationExclusive(() => options.store.replace(state)),
+        replaceState,
+      );
     });
   });
 

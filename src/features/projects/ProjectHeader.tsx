@@ -1,6 +1,7 @@
 import Menu from "lucide-react/dist/esm/icons/menu.mjs";
 import Plus from "lucide-react/dist/esm/icons/plus.mjs";
 import Search from "lucide-react/dist/esm/icons/search.mjs";
+import { useEffect, useRef } from "react";
 import type { MouseEvent, RefObject } from "react";
 
 import {
@@ -52,6 +53,28 @@ export function ProjectHeader({
   tab,
 }: ProjectHeaderProps) {
   const health = HEALTH_COPY[project.health];
+  const activeTabRef = useRef<HTMLAnchorElement>(null);
+
+  useEffect(() => {
+    const activeTab = activeTabRef.current;
+    if (!activeTab || typeof activeTab.scrollIntoView !== "function") return;
+
+    const pageLeft = window.scrollX;
+    const pageTop = window.scrollY;
+    activeTab.scrollIntoView({
+      behavior: "auto",
+      block: "nearest",
+      inline: "nearest",
+    });
+
+    if (window.scrollX !== pageLeft || window.scrollY !== pageTop) {
+      window.scrollTo({
+        behavior: "auto",
+        left: pageLeft,
+        top: pageTop,
+      });
+    }
+  }, [project.id, tab]);
 
   return (
     <div className="project-header-shell">
@@ -101,11 +124,13 @@ export function ProjectHeader({
             ["LIST", "Список"],
             ["TIMELINE", "План"],
             ["WORKLOAD", "Ресурсы"],
+            ["DECISIONS", "Решения"],
             ["OVERVIEW", "Обзор"],
           ] as const
         ).map(([value, label]) => (
           <a
             key={value}
+            ref={value === tab ? activeTabRef : undefined}
             href={projectRoutePath(project.key, value)}
             aria-current={tab === value ? "page" : undefined}
             data-active={tab === value}

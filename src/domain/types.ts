@@ -1,4 +1,4 @@
-export const DOMAIN_SCHEMA_VERSION = 4 as const;
+export const DOMAIN_SCHEMA_VERSION = 5 as const;
 export const MAX_SAVED_VIEW_CONDITIONS = 20;
 export const MAX_SAVED_VIEW_CONFIGURATION_ENCODED_LENGTH = 5_500;
 export const MAX_SAVED_VIEW_FILTER_VALUES = 100;
@@ -100,6 +100,28 @@ export const MAX_RESOURCE_TITLE_LENGTH = 200;
 export const MAX_RESOURCE_NOTES_LENGTH = 10_000;
 export const MAX_CAPACITY_MINUTES_PER_DAY = 24 * 60;
 export const MAX_RESOURCE_BOOKING_SPAN_DAYS = 732;
+export const MAX_WORK_ITEM_ATTACHMENTS = 20;
+export const MAX_WORK_ITEM_ATTACHMENT_FILE_NAME_LENGTH = 255;
+export const MAX_WORK_ITEM_ATTACHMENT_SIZE_BYTES = 25 * 1024 * 1024;
+export const MAX_WORK_ITEM_ATTACHMENTS_SIZE_BYTES = 200 * 1024 * 1024;
+export const MAX_WORK_ITEM_CHECKLISTS = 10;
+export const MAX_WORK_ITEM_CHECKLIST_ITEMS_PER_WORK_ITEM = 100;
+export const MAX_WORK_ITEM_CHECKLIST_ITEMS_PER_CHECKLIST = 50;
+export const MAX_WORK_ITEM_CHECKLIST_TITLE_LENGTH = 120;
+export const MAX_WORK_ITEM_CHECKLIST_ITEM_TEXT_LENGTH = 500;
+export const MAX_WORK_ITEM_APPROVERS = 10;
+export const MAX_APPROVAL_RESPONSE_COMMENT_LENGTH = 2_000;
+export const MAX_PROJECT_DECISION_TITLE_LENGTH = 200;
+export const MAX_PROJECT_DECISION_DESCRIPTION_LENGTH = 10_000;
+
+export const WORK_ITEM_APPROVAL_STATUSES = [
+  "PENDING",
+  "APPROVED",
+  "REJECTED",
+  "CANCELED",
+] as const;
+export const WORK_ITEM_APPROVAL_DECISIONS = ["APPROVED", "REJECTED"] as const;
+export const PROJECT_DECISION_STATUSES = ["ACTIVE", "SUPERSEDED"] as const;
 
 export type SavedViewVisibility = (typeof SAVED_VIEW_VISIBILITIES)[number];
 export type SavedViewFilterMatch = (typeof SAVED_VIEW_FILTER_MATCHES)[number];
@@ -111,6 +133,12 @@ export type SortDirection = (typeof SORT_DIRECTIONS)[number];
 export type ResourceBookingStatus =
   (typeof RESOURCE_BOOKING_STATUSES)[number];
 export type ResourceAbsenceKind = (typeof RESOURCE_ABSENCE_KINDS)[number];
+export type WorkItemApprovalStatus =
+  (typeof WORK_ITEM_APPROVAL_STATUSES)[number];
+export type WorkItemApprovalDecision =
+  (typeof WORK_ITEM_APPROVAL_DECISIONS)[number];
+export type ProjectDecisionStatus =
+  (typeof PROJECT_DECISION_STATUSES)[number];
 
 export type SavedWorkItemViewLocation =
   | { type: "WORKSPACE" }
@@ -332,6 +360,57 @@ export interface ResourceAbsence extends BaseEntity {
   notes?: string;
 }
 
+/** Metadata only. Attachment bytes are stored by the server blob adapter. */
+export interface WorkItemAttachment extends BaseEntity {
+  workItemId: EntityId;
+  uploaderId: EntityId;
+  fileName: string;
+  contentType: string;
+  sizeBytes: number;
+  sha256: string;
+  storageKey: string;
+}
+
+export interface WorkItemChecklist extends BaseEntity {
+  workItemId: EntityId;
+  title: string;
+}
+
+export interface WorkItemChecklistItem extends BaseEntity {
+  checklistId: EntityId;
+  text: string;
+  position: number;
+  completedAt?: IsoDateTime;
+  completedById?: EntityId;
+}
+
+export interface WorkItemApprovalRequest extends BaseEntity {
+  workItemId: EntityId;
+  requesterId: EntityId;
+  approverIds: EntityId[];
+  status: WorkItemApprovalStatus;
+  resolvedAt?: IsoDateTime;
+}
+
+export interface WorkItemApprovalResponse extends BaseEntity {
+  approvalRequestId: EntityId;
+  approverId: EntityId;
+  decision: WorkItemApprovalDecision;
+  comment?: string;
+}
+
+export interface ProjectDecision extends BaseEntity {
+  projectId: EntityId;
+  title: string;
+  description?: string;
+  status: ProjectDecisionStatus;
+  decidedById: EntityId;
+  decidedAt: IsoDateTime;
+  linkedWorkItemId?: EntityId;
+  approvalRequestId?: EntityId;
+  supersedesDecisionId?: EntityId;
+}
+
 export interface Notification extends BaseEntity {
   occurredAt: IsoDateTime;
   userId: EntityId;
@@ -423,5 +502,11 @@ export interface DomainState {
   savedViewFavorites: SavedViewFavorite[];
   resourceBookings: ResourceBooking[];
   resourceAbsences: ResourceAbsence[];
+  workItemAttachments: WorkItemAttachment[];
+  workItemChecklists: WorkItemChecklist[];
+  workItemChecklistItems: WorkItemChecklistItem[];
+  workItemApprovalRequests: WorkItemApprovalRequest[];
+  workItemApprovalResponses: WorkItemApprovalResponse[];
+  projectDecisions: ProjectDecision[];
   notifications?: Notification[];
 }

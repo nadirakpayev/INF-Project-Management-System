@@ -110,4 +110,68 @@ describe("SharedStateApi", () => {
     const init = fetcher.mock.calls[0]?.[1];
     expect(JSON.parse(String(init?.body))).toEqual({ state: expected.state });
   });
+
+  it("uploads raw attachment bytes with revision and actor headers", async () => {
+    const expected = snapshot(6);
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(expected));
+    const api = new SharedStateApi({ fetcher });
+    const file = new File(["attachment"], "План 2026.txt", {
+      type: "text/plain",
+    });
+
+    await expect(
+      api.uploadWorkItemAttachment(
+        "work-item/7",
+        SEED_IDS.users.alina,
+        file,
+        5,
+        "attachment-request-1",
+      ),
+    ).resolves.toEqual(expected);
+
+    expect(fetcher.mock.calls[0]?.[0]).toBe(
+      "/api/work-items/work-item%2F7/attachments?filename=%D0%9F%D0%BB%D0%B0%D0%BD%202026.txt",
+    );
+    expect(fetcher.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({
+        body: file,
+        headers: expect.objectContaining({
+          "content-type": "application/octet-stream",
+          "idempotency-key": "attachment-request-1",
+          "x-inf-actor-id": SEED_IDS.users.alina,
+          "x-inf-content-type": "text/plain",
+          "x-inf-expected-revision": "5",
+        }),
+        method: "POST",
+      }),
+    );
+  });
+
+  it("downloads attachment bytes without parsing them as JSON", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        new Response("binary", {
+          headers: { "content-type": "application/octet-stream" },
+        }),
+      );
+    const api = new SharedStateApi({ fetcher });
+
+    const blob = await api.downloadWorkItemAttachment(
+      "item-1",
+      "file-1",
+      SEED_IDS.users.alina,
+    );
+
+    await expect(blob.text()).resolves.toBe("binary");
+    expect(fetcher).toHaveBeenCalledWith(
+      "/api/work-items/item-1/attachments/file-1/content",
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          "x-inf-actor-id": SEED_IDS.users.alina,
+        }),
+        method: "GET",
+      }),
+    );
+  });
 });

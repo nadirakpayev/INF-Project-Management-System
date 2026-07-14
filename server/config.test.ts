@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readServerConfig } from "./config";
 
 const SECURITY_ENV_NAMES = [
+  "ATTACHMENT_RETENTION_HOURS",
+  "ATTACHMENT_STORAGE_ROOT",
   "CONNECTION_TIMEOUT_MS",
   "MAX_HEADER_SIZE_BYTES",
   "MAX_REQUESTS_PER_SOCKET",
@@ -28,6 +30,8 @@ describe("server security configuration", () => {
     prepareEnvironment();
 
     expect(readServerConfig()).toMatchObject({
+      attachmentRetentionHours: 168,
+      attachmentStorageRoot: "/var/lib/inf-project/attachments",
       connectionTimeoutMs: 15_000,
       maxHeaderSizeBytes: 16 * 1024,
       maxRequestsPerSocket: 1_000,
@@ -41,6 +45,8 @@ describe("server security configuration", () => {
   it("reads explicit security limits", () => {
     prepareEnvironment();
     vi.stubEnv("CONNECTION_TIMEOUT_MS", "20000");
+    vi.stubEnv("ATTACHMENT_RETENTION_HOURS", "336");
+    vi.stubEnv("ATTACHMENT_STORAGE_ROOT", "/srv/inf-attachments");
     vi.stubEnv("MAX_HEADER_SIZE_BYTES", "32768");
     vi.stubEnv("MAX_REQUESTS_PER_SOCKET", "500");
     vi.stubEnv("RATE_LIMIT_MAX", "450");
@@ -49,6 +55,8 @@ describe("server security configuration", () => {
     vi.stubEnv("TRUSTED_PROXY_HOPS", "1");
 
     expect(readServerConfig()).toMatchObject({
+      attachmentRetentionHours: 336,
+      attachmentStorageRoot: "/srv/inf-attachments",
       connectionTimeoutMs: 20_000,
       maxHeaderSizeBytes: 32_768,
       maxRequestsPerSocket: 500,

@@ -6,10 +6,16 @@ import {
   assertNonNegativeInteger,
   assertPositiveInteger,
   assertProjectValid,
+  assertProjectDecisionValid,
   assertResourceAbsenceValid,
   assertResourceBookingValid,
   assertStageValid,
   assertUserValid,
+  assertWorkItemApprovalRequestValid,
+  assertWorkItemApprovalResponseValid,
+  assertWorkItemAttachmentValid,
+  assertWorkItemChecklistItemValid,
+  assertWorkItemChecklistValid,
   assertWorkItemPlacementValid,
   normalizeUserEmail,
   normalizeProjectKey,
@@ -39,6 +45,19 @@ import {
   WORKSPACE_ROLES,
   MAX_RESOURCE_ABSENCES_PER_WORKSPACE,
   MAX_RESOURCE_BOOKINGS_PER_WORKSPACE,
+  MAX_APPROVAL_RESPONSE_COMMENT_LENGTH,
+  MAX_PROJECT_DECISION_DESCRIPTION_LENGTH,
+  MAX_PROJECT_DECISION_TITLE_LENGTH,
+  MAX_WORK_ITEM_APPROVERS,
+  MAX_WORK_ITEM_ATTACHMENT_FILE_NAME_LENGTH,
+  MAX_WORK_ITEM_ATTACHMENT_SIZE_BYTES,
+  MAX_WORK_ITEM_ATTACHMENTS,
+  MAX_WORK_ITEM_ATTACHMENTS_SIZE_BYTES,
+  MAX_WORK_ITEM_CHECKLIST_ITEM_TEXT_LENGTH,
+  MAX_WORK_ITEM_CHECKLIST_ITEMS_PER_CHECKLIST,
+  MAX_WORK_ITEM_CHECKLISTS,
+  MAX_WORK_ITEM_CHECKLIST_ITEMS_PER_WORK_ITEM,
+  MAX_WORK_ITEM_CHECKLIST_TITLE_LENGTH,
   type ActivityEntityType,
   type ActivityEvent,
   type ActivityEventType,
@@ -50,6 +69,7 @@ import {
   type NotificationKind,
   type PlanningBucket,
   type Project,
+  type ProjectDecision,
   type ProjectHealth,
   type ProjectStage,
   type ProjectStatus,
@@ -66,6 +86,12 @@ import {
   type User,
   type UserStatus,
   type WorkItem,
+  type WorkItemApprovalDecision,
+  type WorkItemApprovalRequest,
+  type WorkItemApprovalResponse,
+  type WorkItemAttachment,
+  type WorkItemChecklist,
+  type WorkItemChecklistItem,
   type WorkItemPriority,
   type Worklog,
   type WorkspaceMember,
@@ -281,6 +307,65 @@ export interface UpdateResourceAbsenceInput {
   notes?: string | null;
 }
 
+export interface AddWorkItemAttachmentMetadataInput {
+  id?: EntityId;
+  workItemId: EntityId;
+  fileName: string;
+  contentType: string;
+  sizeBytes: number;
+  sha256: string;
+  storageKey: string;
+}
+
+export interface CreateWorkItemChecklistInput {
+  id?: EntityId;
+  workItemId: EntityId;
+  title: string;
+}
+
+export interface UpdateWorkItemChecklistInput {
+  title: string;
+}
+
+export interface CreateWorkItemChecklistItemInput {
+  id?: EntityId;
+  checklistId: EntityId;
+  text: string;
+}
+
+export interface UpdateWorkItemChecklistItemInput {
+  text?: string;
+  completed?: boolean;
+}
+
+export interface CreateWorkItemApprovalInput {
+  id?: EntityId;
+  workItemId: EntityId;
+  approverIds: EntityId[];
+}
+
+export interface RespondWorkItemApprovalInput {
+  decision: WorkItemApprovalDecision;
+  comment?: string;
+}
+
+export interface CreateProjectDecisionInput {
+  id?: EntityId;
+  projectId: EntityId;
+  title: string;
+  description?: string;
+  linkedWorkItemId?: EntityId;
+  approvalRequestId?: EntityId;
+}
+
+export interface SupersedeProjectDecisionInput {
+  id?: EntityId;
+  title: string;
+  description?: string;
+  linkedWorkItemId?: EntityId;
+  approvalRequestId?: EntityId;
+}
+
 export type DomainCommand =
   | { type: "SET_CURRENT_USER"; userId: EntityId }
   | { type: "ADD_WORKSPACE_USER"; actorId: EntityId; input: AddWorkspaceUserInput }
@@ -454,6 +539,83 @@ export type DomainCommand =
       type: "DELETE_RESOURCE_ABSENCE";
       actorId: EntityId;
       absenceId: EntityId;
+    }
+  | {
+      /** Internal only: attachment bytes must be committed by the blob adapter first. */
+      type: "INTERNAL_ADD_WORK_ITEM_ATTACHMENT_METADATA";
+      actorId: EntityId;
+      input: AddWorkItemAttachmentMetadataInput;
+    }
+  | {
+      /** Internal only: remote generic command endpoints must not expose this command. */
+      type: "INTERNAL_DELETE_WORK_ITEM_ATTACHMENT_METADATA";
+      actorId: EntityId;
+      attachmentId: EntityId;
+    }
+  | {
+      type: "CREATE_WORK_ITEM_CHECKLIST";
+      actorId: EntityId;
+      input: CreateWorkItemChecklistInput;
+    }
+  | {
+      type: "UPDATE_WORK_ITEM_CHECKLIST";
+      actorId: EntityId;
+      checklistId: EntityId;
+      input: UpdateWorkItemChecklistInput;
+    }
+  | {
+      type: "DELETE_WORK_ITEM_CHECKLIST";
+      actorId: EntityId;
+      checklistId: EntityId;
+    }
+  | {
+      type: "CREATE_WORK_ITEM_CHECKLIST_ITEM";
+      actorId: EntityId;
+      input: CreateWorkItemChecklistItemInput;
+    }
+  | {
+      type: "UPDATE_WORK_ITEM_CHECKLIST_ITEM";
+      actorId: EntityId;
+      checklistItemId: EntityId;
+      input: UpdateWorkItemChecklistItemInput;
+    }
+  | {
+      type: "DELETE_WORK_ITEM_CHECKLIST_ITEM";
+      actorId: EntityId;
+      checklistItemId: EntityId;
+    }
+  | {
+      type: "REORDER_WORK_ITEM_CHECKLIST_ITEMS";
+      actorId: EntityId;
+      checklistId: EntityId;
+      orderedItemIds: EntityId[];
+    }
+  | {
+      type: "CREATE_WORK_ITEM_APPROVAL";
+      actorId: EntityId;
+      input: CreateWorkItemApprovalInput;
+    }
+  | {
+      type: "RESPOND_WORK_ITEM_APPROVAL";
+      actorId: EntityId;
+      approvalRequestId: EntityId;
+      input: RespondWorkItemApprovalInput;
+    }
+  | {
+      type: "CANCEL_WORK_ITEM_APPROVAL";
+      actorId: EntityId;
+      approvalRequestId: EntityId;
+    }
+  | {
+      type: "CREATE_PROJECT_DECISION";
+      actorId: EntityId;
+      input: CreateProjectDecisionInput;
+    }
+  | {
+      type: "SUPERSEDE_PROJECT_DECISION";
+      actorId: EntityId;
+      decisionId: EntityId;
+      input: SupersedeProjectDecisionInput;
     };
 
 interface ResolvedContext {
@@ -3365,6 +3527,977 @@ function setSavedViewFavorite(
   };
 }
 
+function assertCollaborationCandidateIntegrity(candidate: DomainState): void {
+  try {
+    assertDomainStateIntegrity(candidate);
+  } catch (error) {
+    if (error instanceof DomainError && error.code === "CORRUPTED_STATE") {
+      throw new DomainError("INVALID_INPUT", error.message, error.details);
+    }
+    throw error;
+  }
+}
+
+function getEditableCollaborationWorkItem(
+  state: DomainState,
+  actorId: EntityId,
+  workItemId: EntityId,
+): { workItem: WorkItem; project: Project } {
+  const workItem = getWorkItemOrThrow(state, workItemId);
+  const project = getProjectOrThrow(state, workItem.projectId);
+  assertPermission(state, actorId, "EDIT_WORK_ITEMS", project.workspaceId);
+  assertProjectMutable(project);
+  if (workItem.archivedAt) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Архивная задача доступна только для просмотра.",
+      { workItemId },
+    );
+  }
+  return { workItem, project };
+}
+
+function normalizeBoundedText(
+  value: string,
+  label: string,
+  maximumLength: number,
+): string {
+  const normalized = assertNonEmpty(value, label);
+  if (normalized.length > maximumLength) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      `${label} не может быть длиннее ${maximumLength} символов.`,
+      { maximumLength },
+    );
+  }
+  return normalized;
+}
+
+function addWorkItemAttachmentMetadata(
+  state: DomainState,
+  actorId: EntityId,
+  input: AddWorkItemAttachmentMetadataInput,
+  context: ResolvedContext,
+): DomainState {
+  const { workItem } = getEditableCollaborationWorkItem(
+    state,
+    actorId,
+    input.workItemId,
+  );
+  const id = input.id ?? context.createId("attachment");
+  if (
+    state.workItemAttachments.some(
+      (attachment) =>
+        attachment.id === id || attachment.storageKey === input.storageKey,
+    )
+  ) {
+    throw new DomainError(
+      "DUPLICATE_KEY",
+      "Вложение с таким идентификатором или ключом хранения уже существует.",
+    );
+  }
+  const existing = state.workItemAttachments.filter(
+    (attachment) => attachment.workItemId === workItem.id,
+  );
+  const existingBytes = existing.reduce(
+    (total, attachment) => total + attachment.sizeBytes,
+    0,
+  );
+  if (
+    existing.length >= MAX_WORK_ITEM_ATTACHMENTS ||
+    existingBytes + input.sizeBytes > MAX_WORK_ITEM_ATTACHMENTS_SIZE_BYTES
+  ) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Для задачи превышён лимит количества или размера вложений.",
+      { workItemId: workItem.id },
+    );
+  }
+  if (
+    !Number.isSafeInteger(input.sizeBytes) ||
+    input.sizeBytes <= 0 ||
+    input.sizeBytes > MAX_WORK_ITEM_ATTACHMENT_SIZE_BYTES
+  ) {
+    throw new DomainError("INVALID_INPUT", "Размер вложения некорректен.");
+  }
+  const timestamp = context.now();
+  const attachment: WorkItemAttachment = {
+    id,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    workItemId: workItem.id,
+    uploaderId: actorId,
+    fileName: normalizeBoundedText(
+      input.fileName,
+      "Имя файла",
+      MAX_WORK_ITEM_ATTACHMENT_FILE_NAME_LENGTH,
+    ),
+    contentType: input.contentType.trim().toLowerCase(),
+    sizeBytes: input.sizeBytes,
+    sha256: input.sha256.toLowerCase(),
+    storageKey: input.storageKey,
+  };
+  const candidate = {
+    ...state,
+    workItemAttachments: [...state.workItemAttachments, attachment],
+  };
+  assertWorkItemAttachmentValid(candidate, attachment);
+  assertCollaborationCandidateIntegrity(candidate);
+  return addActivity(candidate, context, {
+    entityType: "WORK_ITEM",
+    entityId: workItem.id,
+    actorId,
+    eventType: "WORK_ITEM_UPDATED",
+    metadata: { collaborationAction: "ATTACHMENT_ADDED", attachmentId: id },
+  });
+}
+
+function deleteWorkItemAttachmentMetadata(
+  state: DomainState,
+  actorId: EntityId,
+  attachmentId: EntityId,
+  context: ResolvedContext,
+): DomainState {
+  const attachment = state.workItemAttachments.find(
+    (candidate) => candidate.id === attachmentId,
+  );
+  if (!attachment) {
+    throw new DomainError("NOT_FOUND", "Вложение не найдено.", { attachmentId });
+  }
+  const workItem = getWorkItemOrThrow(state, attachment.workItemId);
+  const project = getProjectOrThrow(state, workItem.projectId);
+  const role = assertPermission(state, actorId, "READ", project.workspaceId);
+  assertProjectMutable(project);
+  if (workItem.archivedAt) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Архивная задача доступна только для просмотра.",
+      { workItemId: workItem.id },
+    );
+  }
+  if (
+    attachment.uploaderId !== actorId &&
+    role !== "ADMIN" &&
+    role !== "MANAGER"
+  ) {
+    throw new DomainError(
+      "FORBIDDEN",
+      "Удалить вложение может автор, руководитель или администратор.",
+      { attachmentId },
+    );
+  }
+  const candidate = {
+    ...state,
+    workItemAttachments: state.workItemAttachments.filter(
+      (item) => item.id !== attachmentId,
+    ),
+  };
+  return addActivity(candidate, context, {
+    entityType: "WORK_ITEM",
+    entityId: workItem.id,
+    actorId,
+    eventType: "WORK_ITEM_UPDATED",
+    metadata: { collaborationAction: "ATTACHMENT_DELETED", attachmentId },
+  });
+}
+
+function getChecklistOrThrow(
+  state: DomainState,
+  checklistId: EntityId,
+): WorkItemChecklist {
+  const checklist = state.workItemChecklists.find(
+    (candidate) => candidate.id === checklistId,
+  );
+  if (!checklist) {
+    throw new DomainError("NOT_FOUND", "Чек-лист не найден.", { checklistId });
+  }
+  return checklist;
+}
+
+function getChecklistItemOrThrow(
+  state: DomainState,
+  checklistItemId: EntityId,
+): WorkItemChecklistItem {
+  const item = state.workItemChecklistItems.find(
+    (candidate) => candidate.id === checklistItemId,
+  );
+  if (!item) {
+    throw new DomainError("NOT_FOUND", "Элемент чек-листа не найден.", {
+      checklistItemId,
+    });
+  }
+  return item;
+}
+
+function addChecklistActivity(
+  state: DomainState,
+  context: ResolvedContext,
+  actorId: EntityId,
+  workItemId: EntityId,
+  action: string,
+  metadata: Record<string, unknown>,
+): DomainState {
+  return addActivity(state, context, {
+    entityType: "WORK_ITEM",
+    entityId: workItemId,
+    actorId,
+    eventType: "WORK_ITEM_UPDATED",
+    metadata: { collaborationAction: action, ...metadata },
+  });
+}
+
+function createWorkItemChecklist(
+  state: DomainState,
+  actorId: EntityId,
+  input: CreateWorkItemChecklistInput,
+  context: ResolvedContext,
+): DomainState {
+  const { workItem } = getEditableCollaborationWorkItem(
+    state,
+    actorId,
+    input.workItemId,
+  );
+  if (
+    state.workItemChecklists.filter(
+      (checklist) => checklist.workItemId === workItem.id,
+    ).length >= MAX_WORK_ITEM_CHECKLISTS
+  ) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      `В задаче может быть не больше ${MAX_WORK_ITEM_CHECKLISTS} чек-листов.`,
+    );
+  }
+  const id = input.id ?? context.createId("checklist");
+  if (state.workItemChecklists.some((checklist) => checklist.id === id)) {
+    throw new DomainError("DUPLICATE_KEY", "Чек-лист с таким id уже существует.");
+  }
+  const timestamp = context.now();
+  const checklist: WorkItemChecklist = {
+    id,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    workItemId: workItem.id,
+    title: normalizeBoundedText(
+      input.title,
+      "Название чек-листа",
+      MAX_WORK_ITEM_CHECKLIST_TITLE_LENGTH,
+    ),
+  };
+  const candidate = {
+    ...state,
+    workItemChecklists: [...state.workItemChecklists, checklist],
+  };
+  assertWorkItemChecklistValid(candidate, checklist);
+  return addChecklistActivity(candidate, context, actorId, workItem.id, "CHECKLIST_CREATED", {
+    checklistId: id,
+  });
+}
+
+function updateWorkItemChecklist(
+  state: DomainState,
+  actorId: EntityId,
+  checklistId: EntityId,
+  input: UpdateWorkItemChecklistInput,
+  context: ResolvedContext,
+): DomainState {
+  const current = getChecklistOrThrow(state, checklistId);
+  const { workItem } = getEditableCollaborationWorkItem(
+    state,
+    actorId,
+    current.workItemId,
+  );
+  const title = normalizeBoundedText(
+    input.title,
+    "Название чек-листа",
+    MAX_WORK_ITEM_CHECKLIST_TITLE_LENGTH,
+  );
+  if (title === current.title) return state;
+  const updated: WorkItemChecklist = {
+    ...current,
+    title,
+    updatedAt: context.now(),
+  };
+  const candidate = {
+    ...state,
+    workItemChecklists: state.workItemChecklists.map((checklist) =>
+      checklist.id === checklistId ? updated : checklist,
+    ),
+  };
+  return addChecklistActivity(candidate, context, actorId, workItem.id, "CHECKLIST_UPDATED", {
+    checklistId,
+  });
+}
+
+function deleteWorkItemChecklist(
+  state: DomainState,
+  actorId: EntityId,
+  checklistId: EntityId,
+  context: ResolvedContext,
+): DomainState {
+  const checklist = getChecklistOrThrow(state, checklistId);
+  const { workItem } = getEditableCollaborationWorkItem(
+    state,
+    actorId,
+    checklist.workItemId,
+  );
+  const candidate = {
+    ...state,
+    workItemChecklists: state.workItemChecklists.filter(
+      (item) => item.id !== checklistId,
+    ),
+    workItemChecklistItems: state.workItemChecklistItems.filter(
+      (item) => item.checklistId !== checklistId,
+    ),
+  };
+  return addChecklistActivity(candidate, context, actorId, workItem.id, "CHECKLIST_DELETED", {
+    checklistId,
+  });
+}
+
+function createWorkItemChecklistItem(
+  state: DomainState,
+  actorId: EntityId,
+  input: CreateWorkItemChecklistItemInput,
+  context: ResolvedContext,
+): DomainState {
+  const checklist = getChecklistOrThrow(state, input.checklistId);
+  const { workItem } = getEditableCollaborationWorkItem(
+    state,
+    actorId,
+    checklist.workItemId,
+  );
+  const checklistItems = state.workItemChecklistItems.filter(
+    (item) => item.checklistId === checklist.id,
+  );
+  const workItemChecklistIds = new Set(
+    state.workItemChecklists
+      .filter((candidate) => candidate.workItemId === workItem.id)
+      .map((candidate) => candidate.id),
+  );
+  const totalItemCount = state.workItemChecklistItems.filter((item) =>
+    workItemChecklistIds.has(item.checklistId),
+  ).length;
+  if (
+    checklistItems.length >= MAX_WORK_ITEM_CHECKLIST_ITEMS_PER_CHECKLIST ||
+    totalItemCount >= MAX_WORK_ITEM_CHECKLIST_ITEMS_PER_WORK_ITEM
+  ) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Для задачи превышён лимит элементов чек-листов.",
+      { checklistId: checklist.id },
+    );
+  }
+  const id = input.id ?? context.createId("checklist-item");
+  if (state.workItemChecklistItems.some((item) => item.id === id)) {
+    throw new DomainError(
+      "DUPLICATE_KEY",
+      "Элемент чек-листа с таким id уже существует.",
+    );
+  }
+  const timestamp = context.now();
+  const item: WorkItemChecklistItem = {
+    id,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    checklistId: checklist.id,
+    text: normalizeBoundedText(
+      input.text,
+      "Элемент чек-листа",
+      MAX_WORK_ITEM_CHECKLIST_ITEM_TEXT_LENGTH,
+    ),
+    position: checklistItems.length,
+  };
+  const candidate = {
+    ...state,
+    workItemChecklistItems: [...state.workItemChecklistItems, item],
+  };
+  assertWorkItemChecklistItemValid(candidate, item);
+  return addChecklistActivity(
+    candidate,
+    context,
+    actorId,
+    workItem.id,
+    "CHECKLIST_ITEM_CREATED",
+    { checklistId: checklist.id, checklistItemId: id },
+  );
+}
+
+function updateWorkItemChecklistItem(
+  state: DomainState,
+  actorId: EntityId,
+  checklistItemId: EntityId,
+  input: UpdateWorkItemChecklistItemInput,
+  context: ResolvedContext,
+): DomainState {
+  const current = getChecklistItemOrThrow(state, checklistItemId);
+  const checklist = getChecklistOrThrow(state, current.checklistId);
+  const { workItem } = getEditableCollaborationWorkItem(
+    state,
+    actorId,
+    checklist.workItemId,
+  );
+  const text =
+    input.text === undefined
+      ? current.text
+      : normalizeBoundedText(
+          input.text,
+          "Элемент чек-листа",
+          MAX_WORK_ITEM_CHECKLIST_ITEM_TEXT_LENGTH,
+        );
+  const currentlyCompleted = current.completedAt !== undefined;
+  const completed = input.completed ?? currentlyCompleted;
+  if (text === current.text && completed === currentlyCompleted) return state;
+  const timestamp = context.now();
+  const updated: WorkItemChecklistItem = {
+    ...current,
+    text,
+    updatedAt: timestamp,
+    completedAt: completed
+      ? currentlyCompleted
+        ? current.completedAt
+        : timestamp
+      : undefined,
+    completedById: completed
+      ? currentlyCompleted
+        ? current.completedById
+        : actorId
+      : undefined,
+  };
+  const candidate = {
+    ...state,
+    workItemChecklistItems: state.workItemChecklistItems.map((item) =>
+      item.id === checklistItemId ? updated : item,
+    ),
+  };
+  assertWorkItemChecklistItemValid(candidate, updated);
+  return addChecklistActivity(
+    candidate,
+    context,
+    actorId,
+    workItem.id,
+    completed !== currentlyCompleted
+      ? completed
+        ? "CHECKLIST_ITEM_COMPLETED"
+        : "CHECKLIST_ITEM_REOPENED"
+      : "CHECKLIST_ITEM_UPDATED",
+    { checklistId: checklist.id, checklistItemId },
+  );
+}
+
+function deleteWorkItemChecklistItem(
+  state: DomainState,
+  actorId: EntityId,
+  checklistItemId: EntityId,
+  context: ResolvedContext,
+): DomainState {
+  const current = getChecklistItemOrThrow(state, checklistItemId);
+  const checklist = getChecklistOrThrow(state, current.checklistId);
+  const { workItem } = getEditableCollaborationWorkItem(
+    state,
+    actorId,
+    checklist.workItemId,
+  );
+  const timestamp = context.now();
+  const positionById = new Map(
+    state.workItemChecklistItems
+      .filter(
+        (item) =>
+          item.checklistId === checklist.id && item.id !== checklistItemId,
+      )
+      .sort((left, right) => left.position - right.position)
+      .map((item, index) => [item.id, index]),
+  );
+  const items = state.workItemChecklistItems
+    .filter((item) => item.id !== checklistItemId)
+    .map((item) => {
+      const position = positionById.get(item.id);
+      if (position === undefined) return item;
+      return item.position === position
+        ? item
+        : { ...item, position, updatedAt: timestamp };
+    });
+  const candidate = { ...state, workItemChecklistItems: items };
+  return addChecklistActivity(
+    candidate,
+    context,
+    actorId,
+    workItem.id,
+    "CHECKLIST_ITEM_DELETED",
+    { checklistId: checklist.id, checklistItemId },
+  );
+}
+
+function reorderWorkItemChecklistItems(
+  state: DomainState,
+  actorId: EntityId,
+  checklistId: EntityId,
+  orderedItemIds: EntityId[],
+  context: ResolvedContext,
+): DomainState {
+  const checklist = getChecklistOrThrow(state, checklistId);
+  const { workItem } = getEditableCollaborationWorkItem(
+    state,
+    actorId,
+    checklist.workItemId,
+  );
+  const currentItems = state.workItemChecklistItems
+    .filter((item) => item.checklistId === checklistId)
+    .sort((left, right) => left.position - right.position);
+  if (
+    orderedItemIds.length !== currentItems.length ||
+    new Set(orderedItemIds).size !== orderedItemIds.length ||
+    orderedItemIds.some(
+      (itemId) => !currentItems.some((item) => item.id === itemId),
+    )
+  ) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Новый порядок должен содержать все элементы чек-листа ровно один раз.",
+      { checklistId },
+    );
+  }
+  if (orderedItemIds.every((itemId, index) => currentItems[index]?.id === itemId)) {
+    return state;
+  }
+  const positionById = new Map(
+    orderedItemIds.map((itemId, index) => [itemId, index]),
+  );
+  const timestamp = context.now();
+  const candidate = {
+    ...state,
+    workItemChecklistItems: state.workItemChecklistItems.map((item) => {
+      const position = positionById.get(item.id);
+      return position === undefined
+        ? item
+        : { ...item, position, updatedAt: timestamp };
+    }),
+  };
+  assertCollaborationCandidateIntegrity(candidate);
+  return addChecklistActivity(
+    candidate,
+    context,
+    actorId,
+    workItem.id,
+    "CHECKLIST_ITEMS_REORDERED",
+    { checklistId },
+  );
+}
+
+function getApprovalRequestOrThrow(
+  state: DomainState,
+  approvalRequestId: EntityId,
+): WorkItemApprovalRequest {
+  const request = state.workItemApprovalRequests.find(
+    (candidate) => candidate.id === approvalRequestId,
+  );
+  if (!request) {
+    throw new DomainError("NOT_FOUND", "Запрос согласования не найден.", {
+      approvalRequestId,
+    });
+  }
+  return request;
+}
+
+function createWorkItemApproval(
+  state: DomainState,
+  actorId: EntityId,
+  input: CreateWorkItemApprovalInput,
+  context: ResolvedContext,
+): DomainState {
+  const { workItem, project } = getEditableCollaborationWorkItem(
+    state,
+    actorId,
+    input.workItemId,
+  );
+  if (
+    state.workItemApprovalRequests.some(
+      (request) =>
+        request.workItemId === workItem.id && request.status === "PENDING",
+    )
+  ) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "У задачи уже есть ожидающий запрос согласования.",
+      { workItemId: workItem.id },
+    );
+  }
+  if (
+    input.approverIds.length < 1 ||
+    input.approverIds.length > MAX_WORK_ITEM_APPROVERS ||
+    new Set(input.approverIds).size !== input.approverIds.length ||
+    input.approverIds.includes(actorId)
+  ) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      `Выберите от 1 до ${MAX_WORK_ITEM_APPROVERS} уникальных согласующих, кроме автора запроса.`,
+    );
+  }
+  for (const approverId of input.approverIds) {
+    if (!isActiveWorkspaceMember(state, approverId, project.workspaceId)) {
+      throw new DomainError(
+        "INVALID_INPUT",
+        "Согласующим может быть только активный участник рабочей области.",
+        { approverId },
+      );
+    }
+  }
+  const id = input.id ?? context.createId("approval-request");
+  if (state.workItemApprovalRequests.some((request) => request.id === id)) {
+    throw new DomainError(
+      "DUPLICATE_KEY",
+      "Запрос согласования с таким id уже существует.",
+    );
+  }
+  const timestamp = context.now();
+  const request: WorkItemApprovalRequest = {
+    id,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    workItemId: workItem.id,
+    requesterId: actorId,
+    approverIds: [...input.approverIds],
+    status: "PENDING",
+  };
+  const candidate = {
+    ...state,
+    workItemApprovalRequests: [...state.workItemApprovalRequests, request],
+  };
+  assertWorkItemApprovalRequestValid(candidate, request);
+  return addActivity(candidate, context, {
+    entityType: "WORK_ITEM",
+    entityId: workItem.id,
+    actorId,
+    eventType: "WORK_ITEM_UPDATED",
+    metadata: {
+      collaborationAction: "APPROVAL_REQUESTED",
+      approvalRequestId: id,
+      approverIds: [...input.approverIds],
+    },
+  });
+}
+
+function respondWorkItemApproval(
+  state: DomainState,
+  actorId: EntityId,
+  approvalRequestId: EntityId,
+  input: RespondWorkItemApprovalInput,
+  context: ResolvedContext,
+): DomainState {
+  const request = getApprovalRequestOrThrow(state, approvalRequestId);
+  const workItem = getWorkItemOrThrow(state, request.workItemId);
+  const project = getProjectOrThrow(state, workItem.projectId);
+  assertPermission(state, actorId, "READ", project.workspaceId);
+  if (request.status !== "PENDING") {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Завершённый запрос согласования нельзя изменить.",
+      { approvalRequestId, status: request.status },
+    );
+  }
+  if (!request.approverIds.includes(actorId)) {
+    throw new DomainError(
+      "FORBIDDEN",
+      "Ответить может только назначенный согласующий.",
+      { approvalRequestId, actorId },
+    );
+  }
+  if (
+    state.workItemApprovalResponses.some(
+      (response) =>
+        response.approvalRequestId === approvalRequestId &&
+        response.approverId === actorId,
+    )
+  ) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Согласующий уже ответил на этот запрос.",
+      { approvalRequestId, actorId },
+    );
+  }
+  if (input.decision !== "APPROVED" && input.decision !== "REJECTED") {
+    throw new DomainError("INVALID_INPUT", "Решение согласующего не поддерживается.");
+  }
+  const comment = compactOptionalText(input.comment);
+  if (comment && comment.length > MAX_APPROVAL_RESPONSE_COMMENT_LENGTH) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      `Комментарий не может быть длиннее ${MAX_APPROVAL_RESPONSE_COMMENT_LENGTH} символов.`,
+    );
+  }
+  const timestamp = context.now();
+  const response: WorkItemApprovalResponse = {
+    id: context.createId("approval-response"),
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    approvalRequestId,
+    approverId: actorId,
+    decision: input.decision,
+    comment,
+  };
+  const responses = [...state.workItemApprovalResponses, response];
+  const responseCount = responses.filter(
+    (candidate) => candidate.approvalRequestId === approvalRequestId,
+  ).length;
+  const status =
+    input.decision === "REJECTED"
+      ? "REJECTED"
+      : responseCount === request.approverIds.length
+        ? "APPROVED"
+        : "PENDING";
+  const updatedRequest: WorkItemApprovalRequest = {
+    ...request,
+    status,
+    resolvedAt: status === "PENDING" ? undefined : timestamp,
+    updatedAt: timestamp,
+  };
+  const candidate = {
+    ...state,
+    workItemApprovalResponses: responses,
+    workItemApprovalRequests: state.workItemApprovalRequests.map((item) =>
+      item.id === approvalRequestId ? updatedRequest : item,
+    ),
+  };
+  assertWorkItemApprovalResponseValid(candidate, response);
+  assertWorkItemApprovalRequestValid(candidate, updatedRequest);
+  return addActivity(candidate, context, {
+    entityType: "WORK_ITEM",
+    entityId: workItem.id,
+    actorId,
+    eventType: "WORK_ITEM_UPDATED",
+    metadata: {
+      collaborationAction:
+        input.decision === "APPROVED" ? "APPROVAL_APPROVED" : "APPROVAL_REJECTED",
+      approvalRequestId,
+      approvalResponseId: response.id,
+    },
+  });
+}
+
+function cancelWorkItemApproval(
+  state: DomainState,
+  actorId: EntityId,
+  approvalRequestId: EntityId,
+  context: ResolvedContext,
+): DomainState {
+  const request = getApprovalRequestOrThrow(state, approvalRequestId);
+  const workItem = getWorkItemOrThrow(state, request.workItemId);
+  const project = getProjectOrThrow(state, workItem.projectId);
+  const role = assertPermission(state, actorId, "READ", project.workspaceId);
+  if (request.status !== "PENDING") {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Завершённый запрос согласования нельзя отменить.",
+      { approvalRequestId, status: request.status },
+    );
+  }
+  if (
+    actorId !== request.requesterId &&
+    role !== "ADMIN" &&
+    role !== "MANAGER"
+  ) {
+    throw new DomainError(
+      "FORBIDDEN",
+      "Отменить согласование может автор запроса, руководитель или администратор.",
+      { approvalRequestId },
+    );
+  }
+  const timestamp = context.now();
+  const updatedRequest: WorkItemApprovalRequest = {
+    ...request,
+    status: "CANCELED",
+    resolvedAt: timestamp,
+    updatedAt: timestamp,
+  };
+  const candidate = {
+    ...state,
+    workItemApprovalRequests: state.workItemApprovalRequests.map((item) =>
+      item.id === approvalRequestId ? updatedRequest : item,
+    ),
+  };
+  assertWorkItemApprovalRequestValid(candidate, updatedRequest);
+  return addActivity(candidate, context, {
+    entityType: "WORK_ITEM",
+    entityId: workItem.id,
+    actorId,
+    eventType: "WORK_ITEM_UPDATED",
+    metadata: { collaborationAction: "APPROVAL_CANCELED", approvalRequestId },
+  });
+}
+
+function getProjectDecisionOrThrow(
+  state: DomainState,
+  decisionId: EntityId,
+): ProjectDecision {
+  const decision = state.projectDecisions.find(
+    (candidate) => candidate.id === decisionId,
+  );
+  if (!decision) {
+    throw new DomainError("NOT_FOUND", "Решение проекта не найдено.", {
+      decisionId,
+    });
+  }
+  return decision;
+}
+
+function createProjectDecisionEntity(
+  state: DomainState,
+  actorId: EntityId,
+  input: CreateProjectDecisionInput,
+  context: ResolvedContext,
+  supersedesDecisionId?: EntityId,
+): ProjectDecision {
+  const project = getProjectOrThrow(state, input.projectId);
+  assertPermission(state, actorId, "MANAGE_PROJECTS", project.workspaceId);
+  assertProjectMutable(project);
+  const id = input.id ?? context.createId("project-decision");
+  if (state.projectDecisions.some((decision) => decision.id === id)) {
+    throw new DomainError(
+      "DUPLICATE_KEY",
+      "Решение проекта с таким id уже существует.",
+    );
+  }
+  const linkedWorkItem = input.linkedWorkItemId
+    ? getWorkItemOrThrow(state, input.linkedWorkItemId)
+    : undefined;
+  if (linkedWorkItem && linkedWorkItem.projectId !== project.id) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "К новому решению можно привязать только задачу этого проекта.",
+      { linkedWorkItemId: linkedWorkItem.id, projectId: project.id },
+    );
+  }
+  if (input.approvalRequestId) {
+    const approval = getApprovalRequestOrThrow(
+      state,
+      input.approvalRequestId,
+    );
+    const approvalWorkItem = getWorkItemOrThrow(state, approval.workItemId);
+    if (
+      approval.status === "PENDING" ||
+      approvalWorkItem.projectId !== project.id ||
+      (linkedWorkItem && approval.workItemId !== linkedWorkItem.id)
+    ) {
+      throw new DomainError(
+        "INVALID_INPUT",
+        "Решение можно связать только с завершённым согласованием задачи этого проекта.",
+        { approvalRequestId: approval.id, projectId: project.id },
+      );
+    }
+  }
+  const timestamp = context.now();
+  const description = compactOptionalText(input.description);
+  if (
+    description !== undefined &&
+    description.length > MAX_PROJECT_DECISION_DESCRIPTION_LENGTH
+  ) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      `Описание решения не может быть длиннее ${MAX_PROJECT_DECISION_DESCRIPTION_LENGTH} символов.`,
+    );
+  }
+  return {
+    id,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    projectId: project.id,
+    title: normalizeBoundedText(
+      input.title,
+      "Название решения",
+      MAX_PROJECT_DECISION_TITLE_LENGTH,
+    ),
+    description,
+    status: "ACTIVE",
+    decidedById: actorId,
+    decidedAt: timestamp,
+    linkedWorkItemId: input.linkedWorkItemId,
+    approvalRequestId: input.approvalRequestId,
+    supersedesDecisionId,
+  };
+}
+
+function createProjectDecision(
+  state: DomainState,
+  actorId: EntityId,
+  input: CreateProjectDecisionInput,
+  context: ResolvedContext,
+): DomainState {
+  const decision = createProjectDecisionEntity(
+    state,
+    actorId,
+    input,
+    context,
+  );
+  const candidate = {
+    ...state,
+    projectDecisions: [...state.projectDecisions, decision],
+  };
+  assertProjectDecisionValid(candidate, decision);
+  assertCollaborationCandidateIntegrity(candidate);
+  return addActivity(candidate, context, {
+    entityType: "PROJECT",
+    entityId: decision.projectId,
+    actorId,
+    eventType: "PROJECT_UPDATED",
+    metadata: {
+      collaborationAction: "DECISION_RECORDED",
+      decisionId: decision.id,
+    },
+  });
+}
+
+function supersedeProjectDecision(
+  state: DomainState,
+  actorId: EntityId,
+  decisionId: EntityId,
+  input: SupersedeProjectDecisionInput,
+  context: ResolvedContext,
+): DomainState {
+  const current = getProjectDecisionOrThrow(state, decisionId);
+  if (current.status !== "ACTIVE") {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Уже заменённое решение нельзя заменить повторно.",
+      { decisionId },
+    );
+  }
+  const replacement = createProjectDecisionEntity(
+    state,
+    actorId,
+    { ...input, projectId: current.projectId },
+    context,
+    current.id,
+  );
+  const timestamp = replacement.createdAt;
+  const superseded: ProjectDecision = {
+    ...current,
+    status: "SUPERSEDED",
+    updatedAt: timestamp,
+  };
+  const candidate = {
+    ...state,
+    projectDecisions: [
+      ...state.projectDecisions.map((decision) =>
+        decision.id === current.id ? superseded : decision,
+      ),
+      replacement,
+    ],
+  };
+  assertProjectDecisionValid(candidate, superseded);
+  assertProjectDecisionValid(candidate, replacement);
+  assertCollaborationCandidateIntegrity(candidate);
+  return addActivity(candidate, context, {
+    entityType: "PROJECT",
+    entityId: current.projectId,
+    actorId,
+    eventType: "PROJECT_UPDATED",
+    metadata: {
+      collaborationAction: "DECISION_SUPERSEDED",
+      decisionId: current.id,
+      replacementDecisionId: replacement.id,
+    },
+  });
+}
+
 export function applyDomainCommand(
   state: DomainState,
   command: DomainCommand,
@@ -3683,6 +4816,123 @@ export function applyDomainCommand(
         state,
         command.actorId,
         command.absenceId,
+        context,
+      );
+      break;
+    case "INTERNAL_ADD_WORK_ITEM_ATTACHMENT_METADATA":
+      nextState = addWorkItemAttachmentMetadata(
+        state,
+        command.actorId,
+        command.input,
+        context,
+      );
+      break;
+    case "INTERNAL_DELETE_WORK_ITEM_ATTACHMENT_METADATA":
+      nextState = deleteWorkItemAttachmentMetadata(
+        state,
+        command.actorId,
+        command.attachmentId,
+        context,
+      );
+      break;
+    case "CREATE_WORK_ITEM_CHECKLIST":
+      nextState = createWorkItemChecklist(
+        state,
+        command.actorId,
+        command.input,
+        context,
+      );
+      break;
+    case "UPDATE_WORK_ITEM_CHECKLIST":
+      nextState = updateWorkItemChecklist(
+        state,
+        command.actorId,
+        command.checklistId,
+        command.input,
+        context,
+      );
+      break;
+    case "DELETE_WORK_ITEM_CHECKLIST":
+      nextState = deleteWorkItemChecklist(
+        state,
+        command.actorId,
+        command.checklistId,
+        context,
+      );
+      break;
+    case "CREATE_WORK_ITEM_CHECKLIST_ITEM":
+      nextState = createWorkItemChecklistItem(
+        state,
+        command.actorId,
+        command.input,
+        context,
+      );
+      break;
+    case "UPDATE_WORK_ITEM_CHECKLIST_ITEM":
+      nextState = updateWorkItemChecklistItem(
+        state,
+        command.actorId,
+        command.checklistItemId,
+        command.input,
+        context,
+      );
+      break;
+    case "DELETE_WORK_ITEM_CHECKLIST_ITEM":
+      nextState = deleteWorkItemChecklistItem(
+        state,
+        command.actorId,
+        command.checklistItemId,
+        context,
+      );
+      break;
+    case "REORDER_WORK_ITEM_CHECKLIST_ITEMS":
+      nextState = reorderWorkItemChecklistItems(
+        state,
+        command.actorId,
+        command.checklistId,
+        command.orderedItemIds,
+        context,
+      );
+      break;
+    case "CREATE_WORK_ITEM_APPROVAL":
+      nextState = createWorkItemApproval(
+        state,
+        command.actorId,
+        command.input,
+        context,
+      );
+      break;
+    case "RESPOND_WORK_ITEM_APPROVAL":
+      nextState = respondWorkItemApproval(
+        state,
+        command.actorId,
+        command.approvalRequestId,
+        command.input,
+        context,
+      );
+      break;
+    case "CANCEL_WORK_ITEM_APPROVAL":
+      nextState = cancelWorkItemApproval(
+        state,
+        command.actorId,
+        command.approvalRequestId,
+        context,
+      );
+      break;
+    case "CREATE_PROJECT_DECISION":
+      nextState = createProjectDecision(
+        state,
+        command.actorId,
+        command.input,
+        context,
+      );
+      break;
+    case "SUPERSEDE_PROJECT_DECISION":
+      nextState = supersedeProjectDecision(
+        state,
+        command.actorId,
+        command.decisionId,
+        command.input,
         context,
       );
       break;

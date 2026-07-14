@@ -101,6 +101,7 @@ systemctl enable --now docker nginx
 systemctl restart docker
 install -d -m 0750 -o "${deploy_user}" -g "${deploy_user}" /opt/inf-project
 install -d -m 0700 -o "${deploy_user}" -g "${deploy_user}" /opt/inf-project/shared
+install -d -m 0700 -o "${deploy_user}" -g "${deploy_user}" /opt/inf-project/shared/attachments
 install -d -m 0750 -o "${deploy_user}" -g "${deploy_user}" /opt/inf-project/releases
 usermod -aG docker "${deploy_user}"
 

@@ -961,7 +961,7 @@ export function createSeedState(firstLaunch = new Date()): DomainState {
   ];
 
   const state: DomainState = {
-    schemaVersion: 4,
+    schemaVersion: 5,
     seededAt: timestamp,
     currentUserId: SEED_IDS.users.alina,
     workspaces: [
@@ -1027,6 +1027,12 @@ export function createSeedState(firstLaunch = new Date()): DomainState {
     savedViewFavorites: [],
     resourceBookings,
     resourceAbsences,
+    workItemAttachments: [],
+    workItemChecklists: [],
+    workItemChecklistItems: [],
+    workItemApprovalRequests: [],
+    workItemApprovalResponses: [],
+    projectDecisions: [],
   };
 
   assertDomainStateIntegrity(state);

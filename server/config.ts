@@ -2,6 +2,8 @@ import process from "node:process";
 
 export interface ServerConfig {
   appVersion?: string;
+  attachmentRetentionHours: number;
+  attachmentStorageRoot: string;
   databaseUrl: string;
   gitSha?: string;
   host: string;
@@ -89,6 +91,16 @@ function logLevelValue(): ServerConfig["logLevel"] {
 export function readServerConfig(): ServerConfig {
   return {
     appVersion: process.env.APP_VERSION?.trim() || undefined,
+    attachmentRetentionHours: integerInRange(
+      "ATTACHMENT_RETENTION_HOURS",
+      24 * 7,
+      1,
+      24 * 365,
+    ),
+    attachmentStorageRoot: optionalString(
+      "ATTACHMENT_STORAGE_ROOT",
+      "/var/lib/inf-project/attachments",
+    ),
     databaseUrl: requiredString("DATABASE_URL"),
     gitSha: process.env.APP_GIT_SHA?.trim() || undefined,
     host: optionalString("API_HOST", "0.0.0.0"),

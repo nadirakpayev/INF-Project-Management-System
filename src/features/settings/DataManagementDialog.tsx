@@ -77,6 +77,7 @@ export function DataManagementDialog({
 }: DataManagementDialogProps) {
   const [candidate, setCandidate] = useState<ImportCandidate>();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const hasAttachments = state.workItemAttachments.length > 0;
 
   async function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -92,7 +93,12 @@ export function DataManagementDialog({
   }
 
   async function handleImport() {
-    if (!candidate || !allowImport || !(await onImportData(candidate.raw))) return;
+    if (
+      !candidate ||
+      !allowImport ||
+      hasAttachments ||
+      !(await onImportData(candidate.raw))
+    ) return;
     onImported();
     onDismiss();
   }
@@ -109,7 +115,11 @@ export function DataManagementDialog({
           <Button variant="ghost" onClick={onDismiss}>
             Закрыть
           </Button>
-          <Button variant="primary" disabled={!candidate || !allowImport} onClick={handleImport}>
+          <Button
+            variant="primary"
+            disabled={!candidate || !allowImport || hasAttachments}
+            onClick={handleImport}
+          >
             <Upload size={16} aria-hidden="true" />
             Импортировать проверенный файл
           </Button>
@@ -172,14 +182,28 @@ export function DataManagementDialog({
               <dt>События</dt>
               <dd>{state.activityEvents.length}</dd>
             </div>
+            <div>
+              <dt>Вложения</dt>
+              <dd>{state.workItemAttachments.length}</dd>
+            </div>
           </dl>
           <Button
             variant="secondary"
-            onClick={() => downloadText(exportFileName(), onExportData())}
+            disabled={hasAttachments}
+            onClick={() => {
+              if (!hasAttachments) downloadText(exportFileName(), onExportData());
+            }}
           >
             <Download size={16} aria-hidden="true" />
             Скачать JSON-копию
           </Button>
+          {hasAttachments ? (
+            <p className="data-management__hint" role="status">
+              JSON-копия недоступна, пока в задачах есть вложения: обычный JSON не
+              содержит бинарные файлы. Пакетный экспорт появится в следующем этапе
+              развития резервных копий.
+            </p>
+          ) : null}
         </section>
 
         <section className="data-management__section">
@@ -203,12 +227,17 @@ export function DataManagementDialog({
               ref={fileInputRef}
               type="file"
               accept="application/json,.json"
-              disabled={!allowImport}
+              disabled={!allowImport || hasAttachments}
               onChange={handleFileChange}
             />
           </label>
 
-          {!allowImport ? (
+          {hasAttachments ? (
+            <p className="data-management__hint">
+              Импорт JSON заблокирован, чтобы не потерять существующие бинарные
+              вложения.
+            </p>
+          ) : !allowImport ? (
             <p className="data-management__hint">
               Импорт с заменой общих данных отключён до появления авторизации и резервного копирования.
             </p>
@@ -225,7 +254,7 @@ export function DataManagementDialog({
           ) : (
             <p className="data-management__hint">
               Экспорт использует schema v{DOMAIN_SCHEMA_VERSION}. При импорте валидные
-              schema v1, v2 и ранний raw state безопасно мигрируют без потери
+              schema v1–v4 и ранний raw state безопасно мигрируют без потери
               существующих данных.
             </p>
           )}

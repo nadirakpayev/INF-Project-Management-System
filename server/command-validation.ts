@@ -6,6 +6,9 @@ import {
 import { isSavedViewConfigurationWithinLimit } from "../src/domain/saved-view-limits";
 import {
   DOMAIN_SCHEMA_VERSION,
+  MAX_APPROVAL_RESPONSE_COMMENT_LENGTH,
+  MAX_PROJECT_DECISION_DESCRIPTION_LENGTH,
+  MAX_PROJECT_DECISION_TITLE_LENGTH,
   MAX_SAVED_VIEW_CONDITIONS,
   MAX_SAVED_VIEW_FILTER_VALUES,
   MAX_SAVED_VIEW_FILTER_VALUE_LENGTH,
@@ -13,6 +16,10 @@ import {
   MAX_RESOURCE_NOTES_LENGTH,
   MAX_RESOURCE_BOOKING_SPAN_DAYS,
   MAX_RESOURCE_TITLE_LENGTH,
+  MAX_WORK_ITEM_APPROVERS,
+  MAX_WORK_ITEM_CHECKLIST_ITEM_TEXT_LENGTH,
+  MAX_WORK_ITEM_CHECKLIST_ITEMS_PER_CHECKLIST,
+  MAX_WORK_ITEM_CHECKLIST_TITLE_LENGTH,
   MAX_CAPACITY_MINUTES_PER_DAY,
   RESOURCE_ABSENCE_KINDS,
   RESOURCE_BOOKING_STATUSES,
@@ -97,6 +104,18 @@ const COMMAND_TYPES = [
   "CREATE_RESOURCE_ABSENCE",
   "UPDATE_RESOURCE_ABSENCE",
   "DELETE_RESOURCE_ABSENCE",
+  "CREATE_WORK_ITEM_CHECKLIST",
+  "UPDATE_WORK_ITEM_CHECKLIST",
+  "DELETE_WORK_ITEM_CHECKLIST",
+  "CREATE_WORK_ITEM_CHECKLIST_ITEM",
+  "UPDATE_WORK_ITEM_CHECKLIST_ITEM",
+  "DELETE_WORK_ITEM_CHECKLIST_ITEM",
+  "REORDER_WORK_ITEM_CHECKLIST_ITEMS",
+  "CREATE_WORK_ITEM_APPROVAL",
+  "RESPOND_WORK_ITEM_APPROVAL",
+  "CANCEL_WORK_ITEM_APPROVAL",
+  "CREATE_PROJECT_DECISION",
+  "SUPERSEDE_PROJECT_DECISION",
 ] as const;
 
 type RemoteCommandType = (typeof COMMAND_TYPES)[number];
@@ -1001,6 +1020,122 @@ function validateUpdateWorklogInput(input: JsonObject, path: string): void {
   optionalInteger(input, "remainingEstimateMinutes", path, { minimum: 0 });
 }
 
+function validateUniqueIdArray(
+  object: JsonObject,
+  key: string,
+  path: string,
+  minimum: number,
+  maximum: number,
+): void {
+  const value = object[key];
+  if (
+    !Array.isArray(value) ||
+    value.length < minimum ||
+    value.length > maximum ||
+    value.some(
+      (entry) =>
+        typeof entry !== "string" ||
+        entry.trim().length === 0 ||
+        entry.length > MAX_ID_LENGTH,
+    ) ||
+    new Set(value).size !== value.length
+  ) {
+    throw new ApiInputError(
+      `${path}.${key} must contain ${minimum}-${maximum} unique bounded ids.`,
+    );
+  }
+}
+
+function validateCreateWorkItemChecklistInput(
+  input: JsonObject,
+  path: string,
+): void {
+  assertAllowedKeys(input, ["id", "workItemId", "title"], path);
+  optionalId(input, "id", path);
+  requireId(input, "workItemId", path);
+  requireString(input, "title", path, MAX_WORK_ITEM_CHECKLIST_TITLE_LENGTH);
+}
+
+function validateUpdateWorkItemChecklistInput(
+  input: JsonObject,
+  path: string,
+): void {
+  assertAllowedKeys(input, ["title"], path);
+  requireString(input, "title", path, MAX_WORK_ITEM_CHECKLIST_TITLE_LENGTH);
+}
+
+function validateCreateWorkItemChecklistItemInput(
+  input: JsonObject,
+  path: string,
+): void {
+  assertAllowedKeys(input, ["id", "checklistId", "text"], path);
+  optionalId(input, "id", path);
+  requireId(input, "checklistId", path);
+  requireString(input, "text", path, MAX_WORK_ITEM_CHECKLIST_ITEM_TEXT_LENGTH);
+}
+
+function validateUpdateWorkItemChecklistItemInput(
+  input: JsonObject,
+  path: string,
+): void {
+  assertAllowedKeys(input, ["text", "completed"], path);
+  if (!("text" in input) && !("completed" in input)) {
+    throw new ApiInputError(`${path} must include text or completed.`);
+  }
+  if ("text" in input) {
+    requireString(input, "text", path, MAX_WORK_ITEM_CHECKLIST_ITEM_TEXT_LENGTH);
+  }
+  if ("completed" in input) requireBoolean(input, "completed", path);
+}
+
+function validateCreateWorkItemApprovalInput(
+  input: JsonObject,
+  path: string,
+): void {
+  assertAllowedKeys(input, ["id", "workItemId", "approverIds"], path);
+  optionalId(input, "id", path);
+  requireId(input, "workItemId", path);
+  validateUniqueIdArray(input, "approverIds", path, 1, MAX_WORK_ITEM_APPROVERS);
+}
+
+function validateRespondWorkItemApprovalInput(
+  input: JsonObject,
+  path: string,
+): void {
+  assertAllowedKeys(input, ["decision", "comment"], path);
+  requireEnum(input, "decision", ["APPROVED", "REJECTED"], path);
+  optionalString(input, "comment", path, {
+    maxLength: MAX_APPROVAL_RESPONSE_COMMENT_LENGTH,
+  });
+}
+
+function validateProjectDecisionInput(
+  input: JsonObject,
+  path: string,
+  includeProjectId: boolean,
+): void {
+  assertAllowedKeys(
+    input,
+    [
+      "id",
+      ...(includeProjectId ? ["projectId"] : []),
+      "title",
+      "description",
+      "linkedWorkItemId",
+      "approvalRequestId",
+    ],
+    path,
+  );
+  optionalId(input, "id", path);
+  if (includeProjectId) requireId(input, "projectId", path);
+  requireString(input, "title", path, MAX_PROJECT_DECISION_TITLE_LENGTH);
+  optionalString(input, "description", path, {
+    maxLength: MAX_PROJECT_DECISION_DESCRIPTION_LENGTH,
+  });
+  optionalId(input, "linkedWorkItemId", path);
+  optionalId(input, "approvalRequestId", path);
+}
+
 function validateCommand(value: unknown, index: number): { command: DomainCommand; actorId: string } {
   const path = `commands[${index}]`;
   const command = requireObject(value, path);
@@ -1275,6 +1410,103 @@ function validateCommand(value: unknown, index: number): { command: DomainComman
     case "DELETE_RESOURCE_ABSENCE": {
       actorId = validateActorCommand(command, path, ["absenceId"]);
       requireId(command, "absenceId", path);
+      break;
+    }
+    case "CREATE_WORK_ITEM_CHECKLIST": {
+      actorId = validateActorCommand(command, path, ["input"]);
+      validateCreateWorkItemChecklistInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
+    case "UPDATE_WORK_ITEM_CHECKLIST": {
+      actorId = validateActorCommand(command, path, ["checklistId", "input"]);
+      requireId(command, "checklistId", path);
+      validateUpdateWorkItemChecklistInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
+    case "DELETE_WORK_ITEM_CHECKLIST": {
+      actorId = validateActorCommand(command, path, ["checklistId"]);
+      requireId(command, "checklistId", path);
+      break;
+    }
+    case "CREATE_WORK_ITEM_CHECKLIST_ITEM": {
+      actorId = validateActorCommand(command, path, ["input"]);
+      validateCreateWorkItemChecklistItemInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
+    case "UPDATE_WORK_ITEM_CHECKLIST_ITEM": {
+      actorId = validateActorCommand(command, path, ["checklistItemId", "input"]);
+      requireId(command, "checklistItemId", path);
+      validateUpdateWorkItemChecklistItemInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
+    case "DELETE_WORK_ITEM_CHECKLIST_ITEM": {
+      actorId = validateActorCommand(command, path, ["checklistItemId"]);
+      requireId(command, "checklistItemId", path);
+      break;
+    }
+    case "REORDER_WORK_ITEM_CHECKLIST_ITEMS": {
+      actorId = validateActorCommand(command, path, ["checklistId", "orderedItemIds"]);
+      requireId(command, "checklistId", path);
+      validateUniqueIdArray(
+        command,
+        "orderedItemIds",
+        path,
+        1,
+        MAX_WORK_ITEM_CHECKLIST_ITEMS_PER_CHECKLIST,
+      );
+      break;
+    }
+    case "CREATE_WORK_ITEM_APPROVAL": {
+      actorId = validateActorCommand(command, path, ["input"]);
+      validateCreateWorkItemApprovalInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
+    case "RESPOND_WORK_ITEM_APPROVAL": {
+      actorId = validateActorCommand(command, path, ["approvalRequestId", "input"]);
+      requireId(command, "approvalRequestId", path);
+      validateRespondWorkItemApprovalInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
+    case "CANCEL_WORK_ITEM_APPROVAL": {
+      actorId = validateActorCommand(command, path, ["approvalRequestId"]);
+      requireId(command, "approvalRequestId", path);
+      break;
+    }
+    case "CREATE_PROJECT_DECISION": {
+      actorId = validateActorCommand(command, path, ["input"]);
+      validateProjectDecisionInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+        true,
+      );
+      break;
+    }
+    case "SUPERSEDE_PROJECT_DECISION": {
+      actorId = validateActorCommand(command, path, ["decisionId", "input"]);
+      requireId(command, "decisionId", path);
+      validateProjectDecisionInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+        false,
+      );
       break;
     }
   }

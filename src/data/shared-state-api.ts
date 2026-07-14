@@ -102,6 +102,111 @@ export class SharedStateApi {
     });
   }
 
+  uploadWorkItemAttachment(
+    workItemId: string,
+    actorId: string,
+    file: File,
+    expectedRevision: number,
+    requestId: string,
+  ): Promise<SharedStateSnapshot> {
+    const path = `/work-items/${encodeURIComponent(workItemId)}/attachments?filename=${encodeURIComponent(file.name)}`;
+    return this.request(
+      path,
+      {
+        body: file,
+        headers: {
+          "content-type": "application/octet-stream",
+          "idempotency-key": requestId,
+          "x-inf-actor-id": actorId,
+          "x-inf-content-type": file.type || "application/octet-stream",
+          "x-inf-expected-revision": String(expectedRevision),
+        },
+        method: "POST",
+      },
+      Math.max(this.timeoutMs, 60_000),
+    );
+  }
+
+  deleteWorkItemAttachment(
+    workItemId: string,
+    attachmentId: string,
+    actorId: string,
+    expectedRevision: number,
+    requestId: string,
+  ): Promise<SharedStateSnapshot> {
+    return this.request(
+      `/work-items/${encodeURIComponent(workItemId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      {
+        headers: {
+          "idempotency-key": requestId,
+          "x-inf-actor-id": actorId,
+          "x-inf-expected-revision": String(expectedRevision),
+        },
+        method: "DELETE",
+      },
+      Math.max(this.timeoutMs, 30_000),
+    );
+  }
+
+  async downloadWorkItemAttachment(
+    workItemId: string,
+    attachmentId: string,
+    actorId: string,
+    signal?: AbortSignal,
+  ): Promise<Blob> {
+    const controller = new AbortController();
+    const timeout = globalThis.setTimeout(
+      () => controller.abort(),
+      Math.max(this.timeoutMs, 60_000),
+    );
+    const abortFromCaller = () => controller.abort();
+    signal?.addEventListener("abort", abortFromCaller, { once: true });
+
+    try {
+      const response = await this.fetcher(
+        `${this.baseUrl}/work-items/${encodeURIComponent(workItemId)}/attachments/${encodeURIComponent(attachmentId)}/content`,
+        {
+          headers: {
+            accept: "application/octet-stream",
+            "x-inf-actor-id": actorId,
+          },
+          method: "GET",
+          signal: controller.signal,
+        },
+      );
+      if (!response.ok) {
+        const payload = await readJson(response);
+        const errorPayload = isRecord(payload)
+          ? (payload as ApiErrorPayload)
+          : undefined;
+        throw new SharedStateApiError(
+          errorPayload?.error?.message ??
+            `Сервер отклонил скачивание (${response.status}).`,
+          {
+            code: errorPayload?.error?.code,
+            status: response.status,
+          },
+        );
+      }
+      return await response.blob();
+    } catch (error) {
+      if (error instanceof SharedStateApiError) throw error;
+      if (controller.signal.aborted) {
+        throw new SharedStateApiError("Сервер не ответил вовремя.", {
+          code: "REQUEST_TIMEOUT",
+          status: 0,
+        });
+      }
+      throw new SharedStateApiError("Нет соединения с сервером.", {
+        code: "NETWORK_ERROR",
+        status: 0,
+      });
+    } finally {
+      globalThis.clearTimeout(timeout);
+      signal?.removeEventListener("abort", abortFromCaller);
+    }
+  }
+
   replaceState(state: DomainState): Promise<SharedStateSnapshot> {
     return this.request("/state", {
       body: JSON.stringify({ state }),
@@ -113,9 +218,10 @@ export class SharedStateApi {
   private async request(
     path: string,
     init: RequestInit,
+    timeoutMs = this.timeoutMs,
   ): Promise<SharedStateSnapshot> {
     const controller = new AbortController();
-    const timeout = globalThis.setTimeout(() => controller.abort(), this.timeoutMs);
+    const timeout = globalThis.setTimeout(() => controller.abort(), timeoutMs);
     const abortFromCaller = () => controller.abort();
     init.signal?.addEventListener("abort", abortFromCaller, { once: true });
 

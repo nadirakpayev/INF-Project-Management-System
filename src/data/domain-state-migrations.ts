@@ -154,6 +154,19 @@ function migrateV3ToV4(state: MutableState): MutableState {
   };
 }
 
+function migrateV4ToV5(state: MutableState): MutableState {
+  return {
+    ...state,
+    schemaVersion: 5,
+    workItemAttachments: [],
+    workItemChecklists: [],
+    workItemChecklistItems: [],
+    workItemApprovalRequests: [],
+    workItemApprovalResponses: [],
+    projectDecisions: [],
+  };
+}
+
 /**
  * Applies every domain migration in order. The input is cloned, so callers may
  * safely retain an untouched snapshot for recovery or audit purposes.
@@ -179,6 +192,9 @@ export function migrateDomainState(candidate: unknown): DomainStateMigrationResu
         break;
       case 3:
         working = migrateV3ToV4(working);
+        break;
+      case 4:
+        working = migrateV4ToV5(working);
         break;
       default:
         throw new Error("Версия локальных данных не поддерживается.");

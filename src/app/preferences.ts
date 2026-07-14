@@ -27,6 +27,7 @@ export const PROJECT_TABS = [
   "LIST",
   "TIMELINE",
   "WORKLOAD",
+  "DECISIONS",
   "OVERVIEW",
 ] as const;
 

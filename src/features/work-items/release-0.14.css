@@ -1,0 +1,655 @@
+.work-item-collaboration {
+  display: grid;
+  min-width: 0;
+  grid-area: collaboration;
+  gap: var(--space-4);
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.work-item-collaboration__tabs {
+  display: flex;
+  max-width: 100%;
+  gap: var(--space-1);
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  scrollbar-width: thin;
+}
+
+.work-item-collaboration__tabs > button {
+  position: relative;
+  display: inline-flex;
+  min-height: 2.5rem;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--font-size-13);
+  font-weight: var(--font-weight-medium);
+}
+
+.work-item-collaboration__tabs > button::after {
+  position: absolute;
+  right: var(--space-2);
+  bottom: -1px;
+  left: var(--space-2);
+  height: 2px;
+  border-radius: var(--radius-round);
+  background: transparent;
+  content: "";
+}
+
+.work-item-collaboration__tabs > button:hover,
+.work-item-collaboration__tabs > button[aria-selected="true"] {
+  color: var(--text);
+}
+
+.work-item-collaboration__tabs > button[aria-selected="true"]::after {
+  background: var(--accent);
+}
+
+.work-item-collaboration__tabs > button > span {
+  display: inline-flex;
+  min-width: 1.25rem;
+  min-height: 1.25rem;
+  align-items: center;
+  justify-content: center;
+  padding-inline: var(--space-1);
+  border-radius: var(--radius-round);
+  background: var(--surface-pressed);
+  color: var(--text-muted);
+  font-size: var(--font-size-11);
+}
+
+.work-item-collaboration [role="tabpanel"]:focus-visible {
+  outline-offset: 0.25rem;
+}
+
+.collaboration-section {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-4);
+}
+
+.collaboration-section__header {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.collaboration-section__heading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.collaboration-section__icon {
+  display: inline-flex;
+  width: 2rem;
+  height: 2rem;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-hover);
+  color: var(--text-muted);
+}
+
+.collaboration-section__heading h3,
+.collaboration-section__heading p,
+.collaboration-empty p,
+.approval-callout p,
+.checklist-card h4 {
+  margin: 0;
+}
+
+.collaboration-section__heading h3 {
+  color: var(--text);
+  font-size: var(--font-size-14);
+  font-weight: var(--font-weight-semibold);
+}
+
+.collaboration-section__heading p {
+  margin-top: 0.125rem;
+  color: var(--text-muted);
+  font-size: var(--font-size-11);
+}
+
+.collaboration-empty {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-card);
+  background: var(--surface-hover);
+  color: var(--text-muted);
+}
+
+.collaboration-empty svg {
+  flex: 0 0 auto;
+  margin-top: 0.125rem;
+}
+
+.collaboration-empty strong {
+  color: var(--text);
+  font-size: var(--font-size-13);
+}
+
+.collaboration-empty p {
+  margin-top: var(--space-1);
+  font-size: var(--font-size-12);
+}
+
+.attachment-list,
+.checklist-card__items,
+.approval-card__approvers {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.attachment-list {
+  display: grid;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+}
+
+.attachment-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(7rem, auto) auto auto;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  content-visibility: auto;
+}
+
+.attachment-row + .attachment-row {
+  border-top: 1px solid var(--border);
+}
+
+.attachment-row__preview {
+  display: inline-flex;
+  width: 2.25rem;
+  height: 2.25rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-card);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.attachment-row__main {
+  display: grid;
+  min-width: 0;
+  gap: 0.125rem;
+}
+
+.attachment-row__main a,
+.attachment-row__name {
+  min-width: 0;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--font-size-13);
+  font-weight: var(--font-weight-semibold);
+  text-align: left;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-row__main a:hover,
+.attachment-row__name:hover:not(:disabled) {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.attachment-row__main > span,
+.attachment-row__uploader > span {
+  color: var(--text-muted);
+  font-size: var(--font-size-11);
+}
+
+.attachment-row__uploader {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.attachment-row__uploader > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-row__download {
+  display: inline-flex;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-control);
+  color: var(--text-muted);
+}
+
+.attachment-row__download:hover {
+  background: var(--surface-hover);
+  color: var(--accent);
+}
+
+.checklist-stack {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.checklist-card {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  content-visibility: auto;
+}
+
+.checklist-card__header,
+.checklist-card__progress-copy {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.checklist-card__header h4 {
+  color: var(--text);
+  font-size: var(--font-size-13);
+  font-weight: var(--font-weight-semibold);
+}
+
+.checklist-card__header span,
+.checklist-card__progress-copy strong {
+  color: var(--text-muted);
+  font-size: var(--font-size-11);
+}
+
+.checklist-card__actions,
+.checklist-item__actions,
+.checklist-card__rename,
+.checklist-card__add,
+.checklist-create > div {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.checklist-card__rename,
+.checklist-card__rename .ui-field__input,
+.checklist-card__add,
+.checklist-card__add .ui-field__input {
+  flex: 1 1 auto;
+}
+
+.checklist-card__progress-copy progress {
+  width: 100%;
+  height: 0.375rem;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-round);
+  background: var(--surface-pressed);
+}
+
+.checklist-card__progress-copy progress::-webkit-progress-bar {
+  background: var(--surface-pressed);
+}
+
+.checklist-card__progress-copy progress::-webkit-progress-value {
+  border-radius: var(--radius-round);
+  background: var(--success);
+}
+
+.checklist-card__progress-copy progress::-moz-progress-bar {
+  border-radius: var(--radius-round);
+  background: var(--success);
+}
+
+.checklist-card__items {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.checklist-item {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  min-width: 0;
+  min-height: 2.5rem;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  transition:
+    background-color var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) var(--ease-standard);
+}
+
+.checklist-item:hover {
+  background: var(--surface-hover);
+}
+
+.checklist-item[data-dragging="true"] {
+  z-index: 1;
+  box-shadow: var(--shadow-dialog);
+  opacity: 0.82;
+}
+
+.checklist-item__handle {
+  display: inline-flex;
+  width: 1.5rem;
+  height: 1.75rem;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-subtle);
+  cursor: grab;
+  touch-action: none;
+}
+
+.checklist-item__handle:active {
+  cursor: grabbing;
+}
+
+.checklist-item__checkbox,
+.approval-dialog__user input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.checklist-item__copy {
+  display: grid;
+  min-width: 0;
+  gap: 0.125rem;
+}
+
+.checklist-item__copy > span {
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-13);
+}
+
+.checklist-item:has(.checklist-item__checkbox:checked) .checklist-item__copy > span {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.checklist-item__copy small {
+  color: var(--text-muted);
+  font-size: var(--font-size-11);
+}
+
+.checklist-item__edit {
+  display: flex;
+  min-width: 0;
+  grid-column: 3 / -1;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.checklist-item__edit .ui-field__input {
+  flex: 1 1 auto;
+}
+
+.checklist-create {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-hover);
+}
+
+.checklist-card__add-trigger {
+  justify-self: start;
+}
+
+.approval-dialog,
+.approval-response {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.approval-dialog__selection-copy {
+  color: var(--text-muted);
+  font-size: var(--font-size-11);
+}
+
+.approval-dialog__users {
+  display: grid;
+  max-height: min(22rem, 45dvh);
+  gap: var(--space-1);
+  padding: 0;
+  margin: 0;
+  overflow: auto;
+  border: 0;
+}
+
+.approval-dialog__user {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+
+.approval-dialog__user:hover {
+  background: var(--surface-hover);
+}
+
+.approval-dialog__user > span {
+  display: grid;
+  min-width: 0;
+}
+
+.approval-dialog__user strong {
+  color: var(--text);
+  font-size: var(--font-size-13);
+}
+
+.approval-dialog__user small,
+.approval-dialog__empty {
+  color: var(--text-muted);
+  font-size: var(--font-size-11);
+}
+
+.approval-response > label {
+  color: var(--text);
+  font-size: var(--font-size-12);
+  font-weight: var(--font-weight-medium);
+}
+
+.approval-response__comment {
+  min-height: 7rem;
+  padding-block: var(--space-3);
+  resize: vertical;
+}
+
+.approval-callout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid #c7d7fe;
+  border-radius: var(--radius-card);
+  background: var(--accent-soft);
+}
+
+.approval-callout strong {
+  font-size: var(--font-size-13);
+}
+
+.approval-callout p {
+  margin-top: var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--font-size-12);
+}
+
+.approval-callout > div:last-child {
+  display: flex;
+  flex: 0 0 auto;
+  gap: var(--space-2);
+}
+
+.approval-history {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.approval-card {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  content-visibility: auto;
+}
+
+.approval-card > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.approval-card > header > div {
+  display: grid;
+  gap: 0.125rem;
+}
+
+.approval-card > header strong {
+  font-size: var(--font-size-13);
+}
+
+.approval-card > header span:not(.ui-badge),
+.approval-card__approvers small {
+  color: var(--text-muted);
+  font-size: var(--font-size-11);
+}
+
+.approval-card__approvers {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.approval-card__approvers li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-control);
+  background: var(--surface-hover);
+}
+
+.approval-card__approvers li > span:nth-child(2) {
+  display: grid;
+  min-width: 0;
+}
+
+.approval-card__approvers li > span:last-child {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--font-size-11);
+  white-space: nowrap;
+}
+
+.approval-card__approvers .is-approved {
+  color: var(--success);
+}
+
+.approval-card__approvers .is-rejected {
+  color: var(--danger);
+}
+
+.approval-card__approvers .is-waiting {
+  color: var(--text-muted);
+}
+
+.approval-card__cancel {
+  justify-self: start;
+}
+
+@media (max-width: 44rem) {
+  .work-item-collaboration__tabs {
+    gap: 0;
+    overflow-x: visible;
+  }
+
+  .work-item-collaboration__tabs > button {
+    min-width: 0;
+    flex: 1 1 0;
+    gap: var(--space-1);
+    padding-inline: var(--space-1);
+    font-size: var(--font-size-11);
+  }
+
+  .work-item-collaboration__tabs > button > svg {
+    display: none;
+  }
+
+  .collaboration-section__header,
+  .approval-callout {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .attachment-row {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+  }
+
+  .attachment-row__uploader {
+    display: none;
+  }
+
+  .approval-callout > div:last-child,
+  .checklist-card__add,
+  .checklist-item__edit {
+    flex-wrap: wrap;
+  }
+
+  .checklist-card__add .ui-field__input,
+  .checklist-item__edit .ui-field__input {
+    flex-basis: 100%;
+  }
+}
+
+@media (pointer: coarse) {
+  .checklist-item__handle,
+  .attachment-row__download {
+    width: var(--touch-target);
+    min-height: var(--touch-target);
+  }
+}

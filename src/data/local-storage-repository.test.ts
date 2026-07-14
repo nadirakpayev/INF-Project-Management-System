@@ -76,7 +76,7 @@ describe("LocalStorageDomainRepository", () => {
     const result = repository.load();
 
     expect(result.source).toBe("STORAGE");
-    expect(result.state.schemaVersion).toBe(4);
+    expect(result.state.schemaVersion).toBe(5);
     expect(result.state.worklogs).toEqual([]);
     expect(result.state.activeTimers).toEqual([]);
     expect(result.state.projects[0]).toMatchObject(originalProject);
@@ -90,15 +90,27 @@ describe("LocalStorageDomainRepository", () => {
         savedViewFavorites?: unknown[];
         resourceBookings?: unknown[];
         resourceAbsences?: unknown[];
+        workItemAttachments?: unknown[];
+        workItemChecklists?: unknown[];
+        workItemChecklistItems?: unknown[];
+        workItemApprovalRequests?: unknown[];
+        workItemApprovalResponses?: unknown[];
+        projectDecisions?: unknown[];
       };
     };
     expect(persisted.data).toMatchObject({
-      schemaVersion: 4,
+      schemaVersion: 5,
       worklogs: [],
       activeTimers: [],
       savedWorkItemViews: [],
       savedViewFavorites: [],
       resourceAbsences: [],
+      workItemAttachments: [],
+      workItemChecklists: [],
+      workItemChecklistItems: [],
+      workItemApprovalRequests: [],
+      workItemApprovalResponses: [],
+      projectDecisions: [],
     });
   });
 
@@ -129,7 +141,7 @@ describe("LocalStorageDomainRepository", () => {
     const preview = repository.previewImport(JSON.stringify(legacy));
 
     expect(preview.source).toBe("RAW_STATE");
-    expect(preview.state.schemaVersion).toBe(4);
+    expect(preview.state.schemaVersion).toBe(5);
     expect(preview.state.projects[0].name).toBe("Проект из v1");
     expect(preview.state.worklogs).toEqual([]);
   });
@@ -151,7 +163,7 @@ describe("LocalStorageDomainRepository", () => {
 
     const preview = repository.previewImport(JSON.stringify(legacy));
 
-    expect(preview.state.schemaVersion).toBe(4);
+    expect(preview.state.schemaVersion).toBe(5);
     expect(preview.state.savedWorkItemViews).toEqual([]);
     expect(preview.state.savedViewFavorites).toEqual([]);
     expect(preview.state.resourceBookings.length).toBeGreaterThan(0);
@@ -173,19 +185,49 @@ describe("LocalStorageDomainRepository", () => {
     delete legacy.resourceAbsences;
 
     const preview = repository.previewImport(JSON.stringify(legacy));
-    expect(preview.state.schemaVersion).toBe(4);
+    expect(preview.state.schemaVersion).toBe(5);
     expect(
       preview.state.resourceBookings.find(
         (booking) => booking.workItemId === "work-item-pm-3",
       )?.id,
     ).toBe("resource-booking-migrated-work-item-pm-3");
     expect(preview.state.resourceAbsences).toEqual([]);
+    expect(preview.state.workItemAttachments).toEqual([]);
+    expect(preview.state.projectDecisions).toEqual([]);
 
     repository.importState(JSON.stringify(legacy), createSeedState(fixedDate));
     const loaded = repository.load().state;
-    expect(loaded.schemaVersion).toBe(4);
+    expect(loaded.schemaVersion).toBe(5);
     expect(loaded.resourceBookings).toEqual(preview.state.resourceBookings);
     expect(loaded.resourceAbsences).toEqual([]);
+  });
+
+  it("accepts a raw v4 export and adds empty collaboration collections", () => {
+    const repository = new LocalStorageDomainRepository({
+      storage: new MemoryStorage(),
+      now: () => fixedDate,
+    });
+    const legacy = structuredClone(createSeedState(fixedDate)) as unknown as Record<
+      string,
+      unknown
+    >;
+    legacy.schemaVersion = 4;
+    delete legacy.workItemAttachments;
+    delete legacy.workItemChecklists;
+    delete legacy.workItemChecklistItems;
+    delete legacy.workItemApprovalRequests;
+    delete legacy.workItemApprovalResponses;
+    delete legacy.projectDecisions;
+
+    const preview = repository.previewImport(JSON.stringify(legacy));
+
+    expect(preview.state.schemaVersion).toBe(5);
+    expect(preview.state.workItemAttachments).toEqual([]);
+    expect(preview.state.workItemChecklists).toEqual([]);
+    expect(preview.state.workItemChecklistItems).toEqual([]);
+    expect(preview.state.workItemApprovalRequests).toEqual([]);
+    expect(preview.state.workItemApprovalResponses).toEqual([]);
+    expect(preview.state.projectDecisions).toEqual([]);
   });
 
   it("создает seed один раз и затем загружает сохраненное состояние", () => {

@@ -70,6 +70,10 @@ import {
 } from "./WorkItemHierarchySection";
 import { CommentThreadList } from "./CommentThread";
 import {
+  WorkItemCollaborationArea,
+  type WorkItemCollaborationAreaProps,
+} from "./WorkItemCollaborationArea";
+import {
   getCommentReplyRoot,
   insertCommentMention,
   normalizeCommentDraft,
@@ -115,6 +119,7 @@ interface WorkItemDetailsProps {
   canTrackTime: boolean;
   canWatch: boolean;
   comments: Comment[];
+  collaboration?: WorkItemCollaborationAreaProps;
   currentUserId: EntityId;
   hierarchyAncestors: WorkItemView[];
   hierarchyChildren: WorkItemView[];
@@ -328,6 +333,7 @@ export function WorkItemDetails({
   canTrackTime,
   canWatch,
   comments,
+  collaboration,
   currentUserId,
   hierarchyAncestors,
   hierarchyChildren,
@@ -1032,6 +1038,8 @@ export function WorkItemDetails({
           project={view.project}
           users={users}
         />
+
+        {collaboration ? <WorkItemCollaborationArea {...collaboration} /> : null}
 
         <aside className="task-properties" aria-label="Свойства задачи">
           <h3>Свойства</h3>

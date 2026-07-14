@@ -1397,7 +1397,10 @@
 
 .task-resource-plan {
   display: grid;
+  min-width: 0;
+  grid-area: resource;
   gap: 12px;
+  margin-top: var(--space-5);
   padding: 14px 16px;
   border: 1px solid var(--border);
   border-radius: var(--radius-card);

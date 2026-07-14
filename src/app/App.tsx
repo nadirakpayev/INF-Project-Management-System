@@ -160,6 +160,11 @@ const NotificationInboxView = lazy(async () => {
   return { default: module.NotificationInboxView };
 });
 
+const ProjectDecisionsView = lazy(async () => {
+  const module = await import("../features/projects/ProjectDecisionsView");
+  return { default: module.ProjectDecisionsView };
+});
+
 type ProjectDialogState =
   | { mode: "CREATE" }
   | { mode: "EDIT"; projectId: EntityId };
@@ -333,6 +338,8 @@ export function App() {
     dataMode,
     dismissNotice,
     dismissRecovery,
+    deleteAttachment,
+    downloadAttachment,
     execute,
     executeMany,
     exportData,
@@ -346,6 +353,7 @@ export function App() {
     showNotice,
     state,
     syncStatus,
+    uploadAttachment,
   } = useDomainStore();
 
   const [browserRoute, setBrowserRoute] = useState<AppRoute>(initialBrowserRoute);
@@ -2487,6 +2495,49 @@ export function App() {
                   onUpdateAbsence={updateResourceAbsence}
                   onUpdateBooking={updateResourceBooking}
                 />
+              ) : projectTab === "DECISIONS" ? (
+                <Suspense
+                  fallback={
+                    <div className="section-loading" role="status">
+                      Открываем журнал решений…
+                    </div>
+                  }
+                >
+                  <ProjectDecisionsView
+                    approvalRequests={state.workItemApprovalRequests}
+                    canManage={canManageProject}
+                    decisions={state.projectDecisions.filter(
+                      (decision) => decision.projectId === selectedProject.id,
+                    )}
+                    onCreate={(input) =>
+                      execute(
+                        {
+                          type: "CREATE_PROJECT_DECISION",
+                          actorId: currentUser.id,
+                          input: { ...input, projectId: selectedProject.id },
+                        },
+                        "Решение зафиксировано.",
+                      )
+                    }
+                    onOpenWorkItem={openWorkItem}
+                    onSupersede={(decisionId, input) =>
+                      execute(
+                        {
+                          type: "SUPERSEDE_PROJECT_DECISION",
+                          actorId: currentUser.id,
+                          decisionId,
+                          input,
+                        },
+                        "Новое решение зафиксировано, предыдущее сохранено в истории.",
+                      )
+                    }
+                    project={selectedProject}
+                    users={workspaceUserRecords.map(({ user }) => user)}
+                    workItems={state.workItems.filter(
+                      (item) => item.projectId === selectedProject.id,
+                    )}
+                  />
+                </Suspense>
               ) : (
                 <ProjectOverview
                   canManage={canManageProjectStages || canManageProject}
@@ -2704,6 +2755,183 @@ export function App() {
           comments={state.comments.filter(
             (comment) => comment.workItemId === selectedView.item.id,
           )}
+          collaboration={{
+            workItemId: selectedView.item.id,
+            attachments: {
+              attachments: state.workItemAttachments.filter(
+                (attachment) => attachment.workItemId === selectedView.item.id,
+              ),
+              canManage: canEdit && selectedItemIsMutable,
+              onDelete: async (attachmentId) => {
+                const attachment = state.workItemAttachments.find(
+                  (candidate) => candidate.id === attachmentId,
+                );
+                if (
+                  !attachment ||
+                  !window.confirm(`Удалить вложение «${attachment.fileName}»?`)
+                ) return;
+                await deleteAttachment(attachment, currentUser.id);
+              },
+              onDownload: (attachmentId) => {
+                const attachment = state.workItemAttachments.find(
+                  (candidate) => candidate.id === attachmentId,
+                );
+                if (attachment) void downloadAttachment(attachment);
+              },
+              onUpload: async (files) => {
+                for (const file of files) {
+                  if (
+                    !(await uploadAttachment(
+                      selectedView.item.id,
+                      currentUser.id,
+                      file,
+                    ))
+                  ) break;
+                }
+              },
+              users: workspaceUserRecords.map(({ user }) => user),
+            },
+            checklists: {
+              canEdit: canEdit && selectedItemIsMutable,
+              checklists: state.workItemChecklists.filter(
+                (checklist) => checklist.workItemId === selectedView.item.id,
+              ),
+              currentUserId: currentUser.id,
+              items: state.workItemChecklistItems.filter((item) =>
+                state.workItemChecklists.some(
+                  (checklist) =>
+                    checklist.workItemId === selectedView.item.id &&
+                    checklist.id === item.checklistId,
+                ),
+              ),
+              onCreateChecklist: (input) =>
+                execute(
+                  {
+                    type: "CREATE_WORK_ITEM_CHECKLIST",
+                    actorId: currentUser.id,
+                    input: { ...input, workItemId: selectedView.item.id },
+                  },
+                  "Чек-лист добавлен.",
+                ),
+              onCreateItem: (input) =>
+                execute(
+                  {
+                    type: "CREATE_WORK_ITEM_CHECKLIST_ITEM",
+                    actorId: currentUser.id,
+                    input,
+                  },
+                  "Пункт чек-листа добавлен.",
+                ),
+              onDeleteChecklist: (checklistId) =>
+                execute(
+                  {
+                    type: "DELETE_WORK_ITEM_CHECKLIST",
+                    actorId: currentUser.id,
+                    checklistId,
+                  },
+                  "Чек-лист удалён.",
+                ),
+              onDeleteItem: (checklistItemId) =>
+                execute(
+                  {
+                    type: "DELETE_WORK_ITEM_CHECKLIST_ITEM",
+                    actorId: currentUser.id,
+                    checklistItemId,
+                  },
+                  "Пункт удалён.",
+                ),
+              onReorderItems: (checklistId, orderedItemIds) =>
+                execute(
+                  {
+                    type: "REORDER_WORK_ITEM_CHECKLIST_ITEMS",
+                    actorId: currentUser.id,
+                    checklistId,
+                    orderedItemIds,
+                  },
+                  "Порядок пунктов сохранён.",
+                ),
+              onUpdateChecklist: (checklistId, input) =>
+                execute(
+                  {
+                    type: "UPDATE_WORK_ITEM_CHECKLIST",
+                    actorId: currentUser.id,
+                    checklistId,
+                    input,
+                  },
+                  "Название чек-листа обновлено.",
+                ),
+              onUpdateItem: (checklistItemId, input) =>
+                execute(
+                  {
+                    type: "UPDATE_WORK_ITEM_CHECKLIST_ITEM",
+                    actorId: currentUser.id,
+                    checklistItemId,
+                    input,
+                  },
+                  input.completed === undefined
+                    ? "Пункт обновлён."
+                    : input.completed
+                      ? "Пункт выполнен."
+                      : "Пункт возвращён в работу.",
+                ),
+              users: workspaceUserRecords.map(({ user }) => user),
+            },
+            approval: {
+              canCancel:
+                selectedItemIsMutable &&
+                (currentRole === "ADMIN" ||
+                  currentRole === "MANAGER" ||
+                  state.workItemApprovalRequests.some(
+                    (request) =>
+                      request.workItemId === selectedView.item.id &&
+                      request.status === "PENDING" &&
+                      request.requesterId === currentUser.id,
+                  )),
+              canRequest: canEdit && selectedItemIsMutable,
+              currentUserId: currentUser.id,
+              onCancel: (approvalRequestId) =>
+                execute(
+                  {
+                    type: "CANCEL_WORK_ITEM_APPROVAL",
+                    actorId: currentUser.id,
+                    approvalRequestId,
+                  },
+                  "Согласование отменено.",
+                ),
+              onCreate: (input) =>
+                execute(
+                  {
+                    type: "CREATE_WORK_ITEM_APPROVAL",
+                    actorId: currentUser.id,
+                    input: { ...input, workItemId: selectedView.item.id },
+                  },
+                  "Запрос на согласование отправлен.",
+                ),
+              onRespond: (approvalRequestId, input) =>
+                execute(
+                  {
+                    type: "RESPOND_WORK_ITEM_APPROVAL",
+                    actorId: currentUser.id,
+                    approvalRequestId,
+                    input,
+                  },
+                  input.decision === "APPROVED"
+                    ? "Решение согласовано."
+                    : "Решение отклонено.",
+                ),
+              requests: state.workItemApprovalRequests.filter(
+                (request) => request.workItemId === selectedView.item.id,
+              ),
+              responses: state.workItemApprovalResponses.filter((response) =>
+                state.workItemApprovalRequests.some(
+                  (request) =>
+                    request.workItemId === selectedView.item.id &&
+                    request.id === response.approvalRequestId,
+                ),
+              ),
+              users: activeUserOptions.map(({ user }) => user),
+            },
+          }}
           currentUserId={currentUser.id}
           hierarchyAncestors={selectedHierarchyAncestors}
           hierarchyChildren={selectedHierarchyChildren}

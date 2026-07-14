@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { LocalStorageDomainRepository } from "../data/local-storage-repository";
+import {
+  AttachmentBlobRepository,
+  computeAttachmentSha256,
+} from "../data/attachment-blob-repository";
 import type { DomainImportPreview } from "../data/repository";
 import {
   SharedStateApi,
@@ -10,7 +14,14 @@ import {
 import { createSeedState } from "../data/seed";
 import { applyDomainCommand, type DomainCommand } from "../domain/commands";
 import { DomainError } from "../domain/errors";
-import type { DomainState, EntityId } from "../domain/types";
+import {
+  MAX_WORK_ITEM_ATTACHMENTS,
+  MAX_WORK_ITEM_ATTACHMENT_SIZE_BYTES,
+  MAX_WORK_ITEM_ATTACHMENTS_SIZE_BYTES,
+  type DomainState,
+  type EntityId,
+  type WorkItemAttachment,
+} from "../domain/types";
 import {
   loadCurrentUserPreference,
   saveCurrentUserPreference,
@@ -27,6 +38,7 @@ export type SyncStatus = "LOCAL" | "CONNECTING" | "SYNCING" | "ONLINE" | "OFFLIN
 
 const dataMode: DataMode = import.meta.env.VITE_DATA_MODE === "shared" ? "SHARED" : "LOCAL";
 const repository = new LocalStorageDomainRepository();
+const attachmentBlobRepository = new AttachmentBlobRepository();
 const localInitialLoad = dataMode === "LOCAL" ? repository.load() : undefined;
 const initialState =
   dataMode === "SHARED" ? createSeedState() : localInitialLoad!.state;
@@ -76,6 +88,17 @@ function withBrowserCurrentUser(
 function createRequestId(): string {
   return globalThis.crypto?.randomUUID?.() ??
     `request-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function downloadBlob(fileName: string, blob: Blob): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 export function useDomainStore() {
@@ -395,13 +418,28 @@ export function useDomainStore() {
   }, [canReplaceSharedState, runSharedMutation, showNotice]);
 
   const exportData = useCallback((): string => {
+    if (stateRef.current.workItemAttachments.length > 0) {
+      showNotice(
+        "JSON-экспорт недоступен, пока в задачах есть бинарные вложения.",
+        "warning",
+      );
+      return "";
+    }
     return repository.exportState(stateRef.current);
-  }, []);
+  }, [showNotice]);
 
   const previewImport = useCallback(
     (raw: string): DomainImportPreview | undefined => {
       try {
-        return repository.previewImport(raw);
+        const preview = repository.previewImport(raw);
+        if (preview.state.workItemAttachments.length > 0) {
+          showNotice(
+            "Этот JSON содержит метаданные вложений без самих файлов. Импорт отменён.",
+            "warning",
+          );
+          return undefined;
+        }
+        return preview;
       } catch (error) {
         showNotice(`Файл не прошёл проверку: ${errorMessage(error)}`, "danger");
         return undefined;
@@ -412,6 +450,13 @@ export function useDomainStore() {
 
   const importData = useCallback(
     async (raw: string): Promise<boolean> => {
+      if (stateRef.current.workItemAttachments.length > 0) {
+        showNotice(
+          "Импорт JSON заблокирован, чтобы не потерять существующие вложения.",
+          "warning",
+        );
+        return false;
+      }
       if (dataMode === "SHARED") {
         if (!canReplaceSharedState) {
           showNotice("Импорт с заменой общих данных отключён.", "warning");
@@ -419,6 +464,13 @@ export function useDomainStore() {
         }
         try {
           const preview = repository.previewImport(raw);
+          if (preview.state.workItemAttachments.length > 0) {
+            showNotice(
+              "Импорт JSON с метаданными вложений без файлов не поддерживается.",
+              "warning",
+            );
+            return false;
+          }
           return runSharedMutation(
             () => sharedApi.replaceState(preview.state),
             "Общие данные импортированы.",
@@ -430,6 +482,14 @@ export function useDomainStore() {
       }
 
       try {
+        const preview = repository.previewImport(raw);
+        if (preview.state.workItemAttachments.length > 0) {
+          showNotice(
+            "Импорт JSON с метаданными вложений без файлов не поддерживается.",
+            "warning",
+          );
+          return false;
+        }
         const result = repository.importState(raw, stateRef.current);
         stateRef.current = result.state;
         setState(result.state);
@@ -448,11 +508,162 @@ export function useDomainStore() {
     [canReplaceSharedState, runSharedMutation, showNotice],
   );
 
+  const uploadAttachment = useCallback(
+    async (
+      workItemId: EntityId,
+      actorId: EntityId,
+      file: File,
+    ): Promise<boolean> => {
+      const existing = stateRef.current.workItemAttachments.filter(
+        (attachment) => attachment.workItemId === workItemId,
+      );
+      const existingBytes = existing.reduce(
+        (total, attachment) => total + attachment.sizeBytes,
+        0,
+      );
+      if (file.size <= 0 || file.size > MAX_WORK_ITEM_ATTACHMENT_SIZE_BYTES) {
+        showNotice("Размер вложения должен быть от 1 байта до 25 МиБ.", "warning");
+        return false;
+      }
+      if (
+        existing.length >= MAX_WORK_ITEM_ATTACHMENTS ||
+        existingBytes + file.size > MAX_WORK_ITEM_ATTACHMENTS_SIZE_BYTES
+      ) {
+        showNotice(
+          "Для задачи превышён лимит: 20 файлов или 200 МиБ суммарно.",
+          "warning",
+        );
+        return false;
+      }
+
+      if (dataMode === "SHARED") {
+        return runSharedMutation(
+          (expectedRevision, requestId) =>
+            sharedApi.uploadWorkItemAttachment(
+              workItemId,
+              actorId,
+              file,
+              expectedRevision,
+              requestId,
+            ),
+          `Вложение «${file.name}» добавлено.`,
+          `attachment:add:${workItemId}:${file.name}:${file.size}:${file.lastModified}`,
+        );
+      }
+
+      const identifier = `attachment-${createRequestId()}`;
+      const storageKey = identifier;
+      try {
+        const sha256 = await computeAttachmentSha256(file);
+        await attachmentBlobRepository.put(storageKey, file);
+        const saved = await execute(
+          {
+            type: "INTERNAL_ADD_WORK_ITEM_ATTACHMENT_METADATA",
+            actorId,
+            input: {
+              id: identifier,
+              contentType: file.type || "application/octet-stream",
+              fileName: file.name,
+              sha256,
+              sizeBytes: file.size,
+              storageKey,
+              workItemId,
+            },
+          },
+          `Вложение «${file.name}» добавлено.`,
+        );
+        if (!saved) await attachmentBlobRepository.delete(storageKey);
+        return saved;
+      } catch (error) {
+        try {
+          await attachmentBlobRepository.delete(storageKey);
+        } catch {
+          // An inaccessible orphan is harmless and can be removed by a future GC pass.
+        }
+        showNotice(errorMessage(error), "danger");
+        return false;
+      }
+    },
+    [execute, runSharedMutation, showNotice],
+  );
+
+  const downloadAttachment = useCallback(
+    async (attachment: WorkItemAttachment): Promise<boolean> => {
+      try {
+        const blob =
+          dataMode === "SHARED"
+            ? await sharedApi.downloadWorkItemAttachment(
+                attachment.workItemId,
+                attachment.id,
+                stateRef.current.currentUserId,
+              )
+            : await attachmentBlobRepository.get(attachment.storageKey);
+        if (!blob) {
+          throw new Error("Файл вложения не найден в хранилище.");
+        }
+        const sha256 = await computeAttachmentSha256(blob);
+        if (sha256 !== attachment.sha256) {
+          throw new Error("Проверка целостности вложения не пройдена.");
+        }
+        downloadBlob(attachment.fileName, blob);
+        return true;
+      } catch (error) {
+        showNotice(errorMessage(error), "danger");
+        return false;
+      }
+    },
+    [showNotice],
+  );
+
+  const deleteAttachment = useCallback(
+    async (
+      attachment: WorkItemAttachment,
+      actorId: EntityId,
+    ): Promise<boolean> => {
+      if (dataMode === "SHARED") {
+        return runSharedMutation(
+          (expectedRevision, requestId) =>
+            sharedApi.deleteWorkItemAttachment(
+              attachment.workItemId,
+              attachment.id,
+              actorId,
+              expectedRevision,
+              requestId,
+            ),
+          `Вложение «${attachment.fileName}» удалено.`,
+          `attachment:delete:${attachment.id}`,
+        );
+      }
+
+      const deleted = await execute(
+        {
+          type: "INTERNAL_DELETE_WORK_ITEM_ATTACHMENT_METADATA",
+          actorId,
+          attachmentId: attachment.id,
+        },
+        `Вложение «${attachment.fileName}» удалено.`,
+      );
+      if (!deleted) return false;
+      try {
+        await attachmentBlobRepository.delete(attachment.storageKey);
+      } catch {
+        showNotice(
+          "Метаданные удалены; локальный файл будет очищен позднее.",
+          "warning",
+        );
+      }
+      return true;
+    },
+    [execute, runSharedMutation, showNotice],
+  );
+
   return {
     canReplaceSharedState,
     dataMode,
     dismissNotice: () => setNotice(undefined),
     dismissRecovery: () => setRecovery(undefined),
+    deleteAttachment,
+    downloadAttachment,
     execute,
     executeMany,
     exportData,
@@ -466,5 +677,6 @@ export function useDomainStore() {
     showNotice,
     state,
     syncStatus,
+    uploadAttachment,
   };
 }
