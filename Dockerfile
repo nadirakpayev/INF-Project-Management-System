@@ -8,7 +8,7 @@ RUN pnpm install --frozen-lockfile
 
 FROM dependencies AS build
 ARG APP_GIT_SHA=development
-ARG APP_VERSION=0.11.0
+ARG APP_VERSION=0.11.1
 ARG VITE_API_BASE_URL=/api
 ARG VITE_DATA_MODE=shared
 ENV VITE_API_BASE_URL=${VITE_API_BASE_URL}
@@ -18,7 +18,7 @@ RUN pnpm build
 
 FROM nginx:1.29.8-alpine3.23 AS web
 ARG APP_GIT_SHA=development
-ARG APP_VERSION=0.11.0
+ARG APP_VERSION=0.11.1
 LABEL org.opencontainers.image.revision=${APP_GIT_SHA}
 LABEL org.opencontainers.image.version=${APP_VERSION}
 COPY infra/nginx/container.conf /etc/nginx/conf.d/default.conf
@@ -29,7 +29,7 @@ HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=5 \
 
 FROM ${NODE_IMAGE} AS api
 ARG APP_GIT_SHA=development
-ARG APP_VERSION=0.11.0
+ARG APP_VERSION=0.11.1
 LABEL org.opencontainers.image.revision=${APP_GIT_SHA}
 LABEL org.opencontainers.image.version=${APP_VERSION}
 WORKDIR /app

@@ -25,9 +25,16 @@ async function startServer(): Promise<void> {
       store,
       allowSharedStateReplace: config.allowSharedStateReplace,
       bodyLimitBytes: config.bodyLimitBytes,
+      connectionTimeoutMs: config.connectionTimeoutMs,
       gitSha: config.gitSha,
       logger: { level: config.logLevel },
+      maxHeaderSizeBytes: config.maxHeaderSizeBytes,
+      maxRequestsPerSocket: config.maxRequestsPerSocket,
+      rateLimitMax: config.rateLimitMax,
+      rateLimitWindowMs: config.rateLimitWindowMs,
       releaseVersion: config.appVersion,
+      requestTimeoutMs: config.requestTimeoutMs,
+      trustedProxyHops: config.trustedProxyHops,
     });
 
     const shutdown = async (signal: string): Promise<void> => {

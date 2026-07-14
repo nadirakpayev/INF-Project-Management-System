@@ -52,10 +52,10 @@ exit
 После публикации точного тега релиза:
 
 ```bash
-git clone --branch v0.11.0-preprod.1 --single-branch \
+git clone --branch v0.11.1-preprod.1 --single-branch \
   https://github.com/nadirakpayev/INF-Project-Management-System.git \
   /tmp/inf-project-release
-/tmp/inf-project-release/scripts/preprod/deploy.sh v0.11.0-preprod.1
+/tmp/inf-project-release/scripts/preprod/deploy.sh v0.11.1-preprod.1
 sudo /opt/inf-project/current/scripts/preprod/install-service.sh
 ```
 
@@ -89,7 +89,7 @@ Deploy и lifecycle-команды используют один lock. Если 
 ## Обычный релиз DEV → PREPROD
 
 1. Реализация и тесты выполняются в DEV.
-2. Проходит `pnpm typecheck && pnpm lint && pnpm test && pnpm build`.
+2. Проходит `pnpm audit --prod && pnpm typecheck && pnpm lint && pnpm test && pnpm build`.
 3. Изменения проходят review и фиксируются tag вида `v0.11.1-preprod.1`.
 4. На VM запускается:
 

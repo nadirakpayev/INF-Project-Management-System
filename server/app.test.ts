@@ -61,6 +61,110 @@ describe("shared-state API", () => {
     });
   });
 
+  it("adds defensive HTTP response headers", async () => {
+    const { app } = createTestApp();
+
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/state",
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["x-content-type-options"]).toBe("nosniff");
+    expect(response.headers["x-frame-options"]).toBe("SAMEORIGIN");
+    expect(response.headers["referrer-policy"]).toBe("no-referrer");
+    expect(response.headers["cross-origin-resource-policy"]).toBe(
+      "same-origin",
+    );
+  });
+
+  it("keeps malformed Content-Type variants from bypassing input validation", async () => {
+    const { app, store } = createTestApp();
+
+    for (const [suffix, contentType] of [
+      ["leading-space", " application/json"],
+      ["tab", "application/json\t;charset=utf-8"],
+    ] as const) {
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/commands",
+        headers: { "content-type": contentType },
+        payload: JSON.stringify(
+          updateTitleRequest(`request-content-type-${suffix}`, 0, "Title"),
+        ),
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toMatchObject({
+        error: { code: "INVALID_CONTENT_TYPE" },
+      });
+    }
+
+    const snapshot = await store.read();
+    expect(snapshot.revision).toBe(0);
+  });
+
+  it("limits API traffic per client while keeping health checks available", async () => {
+    const seed = createSeedState(new Date("2026-07-13T12:00:00.000Z"));
+    const app = buildApp({
+      store: new InMemorySharedStateStore(seed),
+      rateLimitMax: 2,
+      rateLimitWindowMs: 60_000,
+    });
+    apps.push(app);
+
+    const first = await app.inject({ method: "GET", url: "/api/state" });
+    const second = await app.inject({ method: "GET", url: "/api/state" });
+    const limited = await app.inject({ method: "GET", url: "/api/state" });
+    const healthChecks = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        app.inject({ method: "GET", url: "/api/health/live" }),
+      ),
+    );
+
+    expect(first.statusCode).toBe(200);
+    expect(second.statusCode).toBe(200);
+    expect(limited.statusCode).toBe(429);
+    expect(limited.headers["retry-after"]).toBeDefined();
+    expect(limited.json()).toEqual({
+      error: {
+        code: "RATE_LIMIT_EXCEEDED",
+        message: "Слишком много запросов. Повторите попытку позже.",
+      },
+    });
+    expect(healthChecks.every((response) => response.statusCode === 200)).toBe(
+      true,
+    );
+  });
+
+  it("uses the original client IP behind the two PREPROD proxies", async () => {
+    const seed = createSeedState(new Date("2026-07-13T12:00:00.000Z"));
+    const app = buildApp({
+      store: new InMemorySharedStateStore(seed),
+      rateLimitMax: 1,
+      rateLimitWindowMs: 60_000,
+      trustedProxyHops: 2,
+    });
+    apps.push(app);
+    const requestFrom = (clientIp: string) =>
+      app.inject({
+        method: "GET",
+        url: "/api/state",
+        remoteAddress: "172.18.0.3",
+        headers: {
+          "x-forwarded-for": `${clientIp}, 10.0.0.244`,
+        },
+      });
+
+    const firstClient = await requestFrom("10.0.0.11");
+    const secondClient = await requestFrom("10.0.0.12");
+    const repeatedFirstClient = await requestFrom("10.0.0.11");
+
+    expect(firstClient.statusCode).toBe(200);
+    expect(secondClient.statusCode).toBe(200);
+    expect(repeatedFirstClient.statusCode).toBe(429);
+  });
+
   it("applies a command batch atomically and increments the revision once", async () => {
     const { app } = createTestApp();
     const response = await app.inject({

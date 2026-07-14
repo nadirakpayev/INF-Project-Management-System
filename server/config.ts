@@ -13,6 +13,13 @@ export interface ServerConfig {
   receiptRetentionHours: number;
   receiptMaxRows: number;
   bodyLimitBytes: number;
+  connectionTimeoutMs: number;
+  maxHeaderSizeBytes: number;
+  maxRequestsPerSocket: number;
+  rateLimitMax: number;
+  rateLimitWindowMs: number;
+  requestTimeoutMs: number;
+  trustedProxyHops: number;
   allowSharedStateReplace: boolean;
 }
 
@@ -118,6 +125,43 @@ export function readServerConfig(): ServerConfig {
       64 * 1024,
       50 * 1024 * 1024,
     ),
+    connectionTimeoutMs: integerInRange(
+      "CONNECTION_TIMEOUT_MS",
+      15_000,
+      1_000,
+      120_000,
+    ),
+    maxHeaderSizeBytes: integerInRange(
+      "MAX_HEADER_SIZE_BYTES",
+      16 * 1024,
+      8 * 1024,
+      64 * 1024,
+    ),
+    maxRequestsPerSocket: integerInRange(
+      "MAX_REQUESTS_PER_SOCKET",
+      1_000,
+      1,
+      10_000,
+    ),
+    rateLimitMax: integerInRange(
+      "RATE_LIMIT_MAX",
+      300,
+      10,
+      10_000,
+    ),
+    rateLimitWindowMs: integerInRange(
+      "RATE_LIMIT_WINDOW_MS",
+      60_000,
+      1_000,
+      3_600_000,
+    ),
+    requestTimeoutMs: integerInRange(
+      "REQUEST_TIMEOUT_MS",
+      30_000,
+      1_000,
+      120_000,
+    ),
+    trustedProxyHops: integerInRange("TRUSTED_PROXY_HOPS", 2, 0, 10),
     allowSharedStateReplace: booleanValue(
       "ALLOW_SHARED_STATE_REPLACE",
       false,

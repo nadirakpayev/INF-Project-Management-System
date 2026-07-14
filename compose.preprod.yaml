@@ -4,12 +4,18 @@ services:
   db:
     image: postgres:16.14-alpine3.23
     restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
     volumes:
       - postgres-data:/var/lib/postgresql/data
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+      - /var/run/postgresql:size=16m,uid=70,gid=70,mode=2775
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
@@ -32,23 +38,32 @@ services:
       target: api
       args:
         APP_GIT_SHA: ${APP_GIT_SHA:-development}
-        APP_VERSION: ${APP_VERSION:-0.11.0}
+        APP_VERSION: ${APP_VERSION:-0.11.1}
     restart: unless-stopped
     init: true
     read_only: true
+    security_opt:
+      - no-new-privileges:true
     tmpfs:
       - /tmp:size=32m,mode=1777
     environment:
       ALLOW_SHARED_STATE_REPLACE: ${ALLOW_SHARED_STATE_REPLACE:-false}
       APP_GIT_SHA: ${APP_GIT_SHA:-development}
-      APP_VERSION: ${APP_VERSION:-0.11.0}
+      APP_VERSION: ${APP_VERSION:-0.11.1}
       BODY_LIMIT_BYTES: ${BODY_LIMIT_BYTES:-5242880}
       COMMAND_RECEIPT_MAX_ROWS: ${COMMAND_RECEIPT_MAX_ROWS:-10000}
       COMMAND_RECEIPT_RETENTION_HOURS: ${COMMAND_RECEIPT_RETENTION_HOURS:-168}
+      CONNECTION_TIMEOUT_MS: ${CONNECTION_TIMEOUT_MS:-15000}
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      MAX_HEADER_SIZE_BYTES: ${MAX_HEADER_SIZE_BYTES:-16384}
+      MAX_REQUESTS_PER_SOCKET: ${MAX_REQUESTS_PER_SOCKET:-1000}
       PG_POOL_MAX: ${PG_POOL_MAX:-10}
       PG_STATEMENT_TIMEOUT_MS: ${PG_STATEMENT_TIMEOUT_MS:-5000}
+      RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-300}
+      RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-60000}
+      REQUEST_TIMEOUT_MS: ${REQUEST_TIMEOUT_MS:-30000}
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-2}
     depends_on:
       db:
         condition: service_healthy
@@ -74,12 +89,15 @@ services:
       target: web
       args:
         APP_GIT_SHA: ${APP_GIT_SHA:-development}
-        APP_VERSION: ${APP_VERSION:-0.11.0}
+        APP_VERSION: ${APP_VERSION:-0.11.1}
         VITE_API_BASE_URL: /api
         VITE_DATA_MODE: shared
     restart: unless-stopped
     read_only: true
+    security_opt:
+      - no-new-privileges:true
     tmpfs:
+      - /tmp:size=16m,mode=1777
       - /var/cache/nginx:size=16m
       - /var/run:size=2m
     ports:

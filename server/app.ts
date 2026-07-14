@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 
+import helmet from "@fastify/helmet";
+import rateLimit from "@fastify/rate-limit";
 import Fastify, {
   type FastifyInstance,
   type FastifyServerOptions,
@@ -20,14 +22,28 @@ import type {
 } from "./shared-state-store";
 
 const DEFAULT_BODY_LIMIT_BYTES = 5 * 1024 * 1024;
+const DEFAULT_CONNECTION_TIMEOUT_MS = 15_000;
+const DEFAULT_MAX_HEADER_SIZE_BYTES = 16 * 1024;
+const DEFAULT_MAX_REQUESTS_PER_SOCKET = 1_000;
+const DEFAULT_RATE_LIMIT_MAX = 300;
+const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const DEFAULT_TRUSTED_PROXY_HOPS = 2;
 
 export interface BuildAppOptions {
   store: SharedStateStore;
   allowSharedStateReplace?: boolean;
   bodyLimitBytes?: number;
+  connectionTimeoutMs?: number;
   gitSha?: string;
   logger?: FastifyServerOptions["logger"];
+  maxHeaderSizeBytes?: number;
+  maxRequestsPerSocket?: number;
+  rateLimitMax?: number;
+  rateLimitWindowMs?: number;
   releaseVersion?: string;
+  requestTimeoutMs?: number;
+  trustedProxyHops?: number;
 }
 
 interface ApiSnapshot {
@@ -158,9 +174,21 @@ function clientErrorStatus(error: unknown): number | undefined {
 
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const replaceState = options.allowSharedStateReplace ?? false;
+  const trustedProxyHops =
+    options.trustedProxyHops ?? DEFAULT_TRUSTED_PROXY_HOPS;
   const app = Fastify({
     logger: options.logger ?? false,
     bodyLimit: options.bodyLimitBytes ?? DEFAULT_BODY_LIMIT_BYTES,
+    connectionTimeout:
+      options.connectionTimeoutMs ?? DEFAULT_CONNECTION_TIMEOUT_MS,
+    http: {
+      maxHeaderSize:
+        options.maxHeaderSizeBytes ?? DEFAULT_MAX_HEADER_SIZE_BYTES,
+    },
+    maxRequestsPerSocket:
+      options.maxRequestsPerSocket ?? DEFAULT_MAX_REQUESTS_PER_SOCKET,
+    requestTimeout: options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+    trustProxy: trustedProxyHops === 0 ? false : trustedProxyHops,
   });
   const releaseMetadata = {
     ...(options.releaseVersion ? { version: options.releaseVersion } : {}),
@@ -185,11 +213,18 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     if (status) {
       void reply.code(status).send({
         error: {
-          code: status === 413 ? "PAYLOAD_TOO_LARGE" : "INVALID_REQUEST",
+          code:
+            status === 413
+              ? "PAYLOAD_TOO_LARGE"
+              : status === 429
+                ? "RATE_LIMIT_EXCEEDED"
+                : "INVALID_REQUEST",
           message:
             status === 413
               ? "Тело запроса превышает допустимый размер."
-              : "Запрос не удалось разобрать.",
+              : status === 429
+                ? "Слишком много запросов. Повторите попытку позже."
+                : "Запрос не удалось разобрать.",
         },
       });
       return;
@@ -204,87 +239,122 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     });
   });
 
-  app.get("/api/health/live", async () => ({
-    status: "live",
-    ...releaseMetadata,
-  }));
-
-  app.get("/api/health/ready", async (_request, reply) => {
-    try {
-      await options.store.read();
-      return { status: "ready", ...releaseMetadata };
-    } catch (error) {
-      app.log.warn({ err: error }, "Shared state store is not ready");
-      return reply.code(503).send({ status: "not-ready" });
-    }
-  });
-
-  app.get("/api/state", async () =>
-    apiSnapshot(await options.store.read(), replaceState),
-  );
-
-  app.post("/api/commands", async (request, reply) => {
-    const commandRequest = validateCommandRequest(request.body);
-    const result = await options.store.applyMutation({
-      requestId: commandRequest.requestId,
-      requestHash: hashCommandRequest(
-        commandRequest.expectedRevision,
-        commandRequest.commands,
-      ),
-      expectedRevision: commandRequest.expectedRevision,
-      apply: (state) =>
-        applyCommandBatch(
-          state,
-          commandRequest.commands,
-          commandRequest.actorId,
-        ),
+  void app.register(async (api) => {
+    await api.register(helmet, { global: true });
+    await api.register(rateLimit, {
+      global: true,
+      hook: "onRequest",
+      max: options.rateLimitMax ?? DEFAULT_RATE_LIMIT_MAX,
+      timeWindow: options.rateLimitWindowMs ?? DEFAULT_RATE_LIMIT_WINDOW_MS,
     });
 
-    if (result.kind === "revision-conflict") {
-      return reply.code(409).send({
-        error: {
-          code: "REVISION_CONFLICT",
-          message: "Данные уже изменились. Получено актуальное состояние.",
-        },
-        ...apiSnapshot(result.snapshot, replaceState),
-      });
-    }
-    if (result.kind === "request-id-conflict") {
-      return reply.code(409).send({
-        error: {
-          code: "IDEMPOTENCY_KEY_REUSED",
-          message: "requestId уже использован для другого набора команд.",
-        },
-        ...apiSnapshot(result.snapshot, replaceState),
-      });
-    }
-
-    if (result.kind === "replayed") {
-      reply.header("Idempotency-Replayed", "true");
-    }
-    return apiSnapshot(result.snapshot, replaceState);
-  });
-
-  app.put("/api/state", async (request, reply) => {
-    if (!replaceState) {
-      return reply.code(403).send({
-        error: {
-          code: "SHARED_STATE_REPLACE_DISABLED",
-          message: "Замена общего состояния отключена для этой среды.",
-        },
-      });
-    }
-
-    const state = validateReplacementBody(request.body);
-    try {
-      assertDomainStateIntegrity(state);
-    } catch (error) {
-      if (isDomainError(error)) {
-        throw error;
+    api.addHook("onRequest", async (request, reply) => {
+      const contentType = request.headers["content-type"];
+      if (
+        typeof contentType === "string" &&
+        (contentType.startsWith(" ") || contentType.includes("\t"))
+      ) {
+        return reply.code(400).send({
+          error: {
+            code: "INVALID_CONTENT_TYPE",
+            message: "Заголовок Content-Type имеет недопустимый формат.",
+          },
+        });
       }
-      throw new ApiInputError("Переданное состояние имеет некорректную структуру.");
-    }
-    return apiSnapshot(await options.store.replace(state), replaceState);
+    });
+
+    api.get(
+      "/api/health/live",
+      { config: { rateLimit: false } },
+      async () => ({
+        status: "live",
+        ...releaseMetadata,
+      }),
+    );
+
+    api.get(
+      "/api/health/ready",
+      { config: { rateLimit: false } },
+      async (_request, reply) => {
+        try {
+          await options.store.read();
+          return { status: "ready", ...releaseMetadata };
+        } catch (error) {
+          api.log.warn({ err: error }, "Shared state store is not ready");
+          return reply.code(503).send({ status: "not-ready" });
+        }
+      },
+    );
+
+    api.get("/api/state", async () =>
+      apiSnapshot(await options.store.read(), replaceState),
+    );
+
+    api.post("/api/commands", async (request, reply) => {
+      const commandRequest = validateCommandRequest(request.body);
+      const result = await options.store.applyMutation({
+        requestId: commandRequest.requestId,
+        requestHash: hashCommandRequest(
+          commandRequest.expectedRevision,
+          commandRequest.commands,
+        ),
+        expectedRevision: commandRequest.expectedRevision,
+        apply: (state) =>
+          applyCommandBatch(
+            state,
+            commandRequest.commands,
+            commandRequest.actorId,
+          ),
+      });
+
+      if (result.kind === "revision-conflict") {
+        return reply.code(409).send({
+          error: {
+            code: "REVISION_CONFLICT",
+            message: "Данные уже изменились. Получено актуальное состояние.",
+          },
+          ...apiSnapshot(result.snapshot, replaceState),
+        });
+      }
+      if (result.kind === "request-id-conflict") {
+        return reply.code(409).send({
+          error: {
+            code: "IDEMPOTENCY_KEY_REUSED",
+            message: "requestId уже использован для другого набора команд.",
+          },
+          ...apiSnapshot(result.snapshot, replaceState),
+        });
+      }
+
+      if (result.kind === "replayed") {
+        reply.header("Idempotency-Replayed", "true");
+      }
+      return apiSnapshot(result.snapshot, replaceState);
+    });
+
+    api.put("/api/state", async (request, reply) => {
+      if (!replaceState) {
+        return reply.code(403).send({
+          error: {
+            code: "SHARED_STATE_REPLACE_DISABLED",
+            message: "Замена общего состояния отключена для этой среды.",
+          },
+        });
+      }
+
+      const state = validateReplacementBody(request.body);
+      try {
+        assertDomainStateIntegrity(state);
+      } catch (error) {
+        if (isDomainError(error)) {
+          throw error;
+        }
+        throw new ApiInputError(
+          "Переданное состояние имеет некорректную структуру.",
+        );
+      }
+      return apiSnapshot(await options.store.replace(state), replaceState);
+    });
   });
 
   app.addHook("onClose", async () => {
