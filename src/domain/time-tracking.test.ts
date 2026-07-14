@@ -408,6 +408,44 @@ describe("task scheduling and time invariants", () => {
     );
   });
 
+  it("не создаёт повторное событие при планировании в ту же ячейку", () => {
+    const scheduled = applyDomainCommand(
+      seed(),
+      {
+        type: "SCHEDULE_WORK_ITEM",
+        actorId: SEED_IDS.users.alina,
+        workItemId: "work-item-pm-6",
+        assigneeId: SEED_IDS.users.daniyar,
+        startDate: "2026-07-20",
+        dueDate: "2026-07-25",
+      },
+      context("2026-07-11T14:00:00.000Z", "schedule-first"),
+    );
+    const activityCount = scheduled.activityEvents.length;
+    const notificationCount = scheduled.notifications?.length ?? 0;
+    const updatedAt = getWorkItemOrThrow(scheduled, "work-item-pm-6").updatedAt;
+
+    const repeated = applyDomainCommand(
+      scheduled,
+      {
+        type: "SCHEDULE_WORK_ITEM",
+        actorId: SEED_IDS.users.alina,
+        workItemId: "work-item-pm-6",
+        assigneeId: SEED_IDS.users.daniyar,
+        startDate: "2026-07-20",
+        dueDate: "2026-07-25",
+      },
+      context("2026-07-11T15:00:00.000Z", "schedule-repeat"),
+    );
+
+    expect(repeated).toBe(scheduled);
+    expect(repeated.activityEvents).toHaveLength(activityCount);
+    expect(repeated.notifications ?? []).toHaveLength(notificationCount);
+    expect(getWorkItemOrThrow(repeated, "work-item-pm-6").updatedAt).toBe(
+      updatedAt,
+    );
+  });
+
   it("UPDATE_WORK_ITEM поддерживает даты и оценки и отклоняет отрицательные минуты", () => {
     const updated = applyDomainCommand(
       seed(),

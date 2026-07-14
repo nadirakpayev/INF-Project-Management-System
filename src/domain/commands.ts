@@ -2210,12 +2210,21 @@ function scheduleWorkItem(
   if (current.archivedAt) {
     throw new DomainError("INVALID_INPUT", "Архивированный элемент нельзя планировать.");
   }
+  const normalizedStartDate = assertNonEmpty(startDate, "Дата начала");
+  const normalizedDueDate = assertNonEmpty(dueDate, "Срок выполнения");
+  if (
+    current.assigneeId === assigneeId &&
+    current.startDate === normalizedStartDate &&
+    current.dueDate === normalizedDueDate
+  ) {
+    return state;
+  }
   const candidate: WorkItem = {
     ...current,
     updatedAt: context.now(),
     assigneeId,
-    startDate: assertNonEmpty(startDate, "Дата начала"),
-    dueDate: assertNonEmpty(dueDate, "Срок выполнения"),
+    startDate: normalizedStartDate,
+    dueDate: normalizedDueDate,
   };
   const candidateState: DomainState = {
     ...state,

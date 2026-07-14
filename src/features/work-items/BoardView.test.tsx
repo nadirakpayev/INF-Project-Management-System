@@ -8,6 +8,21 @@ import type { WorkItemView } from "./view-model";
 import { BoardView, type BoardMoveDestination } from "./BoardView";
 
 interface DndHarnessProps {
+  accessibility?: {
+    announcements?: {
+      onDragCancel: (event: { active: { id: string } }) => string | undefined;
+      onDragEnd: (event: {
+        active: { id: string };
+        over: { id: string } | null;
+      }) => string | undefined;
+      onDragOver: (event: {
+        active: { id: string };
+        over: { id: string } | null;
+      }) => string | undefined;
+      onDragStart: (event: { active: { id: string } }) => string | undefined;
+    };
+    screenReaderInstructions?: { draggable: string };
+  };
   onDragCancel?: () => void;
   onDragEnd?: (event: {
     active: { id: string };
@@ -19,6 +34,7 @@ interface DndHarnessProps {
 const dndHarness = vi.hoisted(() => ({
   overId: undefined as string | undefined,
   props: undefined as DndHarnessProps | undefined,
+  setActivatorNodeRef: vi.fn(),
 }));
 
 vi.mock("@dnd-kit/core", () => {
@@ -35,10 +51,15 @@ vi.mock("@dnd-kit/core", () => {
     KeyboardSensor: function KeyboardSensor() {},
     PointerSensor: function PointerSensor() {},
     closestCenter: vi.fn(),
+    pointerWithin: vi.fn(),
     useDraggable: () => ({
-      attributes: {},
+      attributes: {
+        "aria-disabled": false,
+        "aria-roledescription": "draggable",
+      },
       isDragging: false,
-      listeners: {},
+      listeners: { onKeyDown: vi.fn(), onPointerDown: vi.fn() },
+      setActivatorNodeRef: dndHarness.setActivatorNodeRef,
       setNodeRef: vi.fn(),
       transform: null,
     }),
@@ -146,12 +167,14 @@ const columns = [
 ];
 
 function renderBoard({
+  canEdit = true,
   getMoveValidation = vi.fn(() => ({ allowed: true, state: "ALLOWED" as const })),
   onInvalidMove = vi.fn(),
   onMove = vi.fn(),
   testColumns = columns,
   views = [makeView("item-1", "todo", 1)],
 }: {
+  canEdit?: boolean;
   getMoveValidation?: (
     workItemId: string,
     destination: BoardMoveDestination,
@@ -163,7 +186,7 @@ function renderBoard({
 } = {}) {
   render(
     <BoardView
-      canEdit
+      canEdit={canEdit}
       columns={testColumns}
       getMoveValidation={getMoveValidation}
       onCreateInColumn={vi.fn()}
@@ -180,6 +203,7 @@ function renderBoard({
 beforeEach(() => {
   dndHarness.overId = undefined;
   dndHarness.props = undefined;
+  dndHarness.setActivatorNodeRef.mockClear();
 });
 
 afterEach(cleanup);
@@ -319,5 +343,114 @@ describe("BoardView workflow transitions", () => {
       statusId: "review",
       statusIds: ["review", "progress"],
     });
+  });
+
+  it("отменяет перенос и очищает состояния колонок без изменения задачи", () => {
+    const onMove = vi.fn();
+    renderBoard({ onMove });
+
+    act(() => {
+      dndHarness.props?.onDragStart?.({ active: { id: "item-1" } });
+    });
+    expect(screen.getByRole("region", { name: "К выполнению: 1" })).toHaveAttribute(
+      "data-drop-state",
+    );
+
+    act(() => {
+      dndHarness.props?.onDragCancel?.();
+    });
+
+    for (const column of screen.getAllByRole("region")) {
+      expect(column).not.toHaveAttribute("data-drop-state");
+    }
+    expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it("не изменяет задачу при завершении переноса вне колонок", () => {
+    const onMove = vi.fn();
+    renderBoard({ onMove });
+
+    act(() => {
+      dndHarness.props?.onDragEnd?.({
+        active: { id: "item-1" },
+        over: null,
+      });
+    });
+
+    expect(onMove).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
+describe("BoardView drag accessibility", () => {
+  it("оставляет ссылку обычной и переносит DnD-атрибуты на отдельный handle", () => {
+    renderBoard();
+
+    const link = document.querySelector<HTMLAnchorElement>('a[href="/browse/PM-1"]');
+    const handle = screen.getByRole("button", { name: "Перетащить задачу PM-1" });
+
+    expect(link).toBeInTheDocument();
+    expect(link).not.toHaveAttribute("aria-disabled");
+    expect(link).not.toHaveAttribute("aria-roledescription");
+    expect(handle).toHaveAttribute("aria-disabled", "false");
+    expect(handle).toHaveAttribute("aria-roledescription", "draggable");
+    expect(handle.closest("a")).toBeNull();
+    expect(dndHarness.setActivatorNodeRef).toHaveBeenCalled();
+  });
+
+  it("не помечает ссылку Viewer как disabled и не показывает drag handle", () => {
+    renderBoard({ canEdit: false });
+
+    const link = document.querySelector<HTMLAnchorElement>('a[href="/browse/PM-1"]');
+
+    expect(link).toBeInTheDocument();
+    expect(link).not.toHaveAttribute("aria-disabled");
+    expect(link).not.toHaveAttribute("aria-roledescription");
+    expect(
+      screen.queryByRole("button", { name: "Перетащить задачу PM-1" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("передаёт русские инструкции и озвучивает workflow validation", () => {
+    const getMoveValidation = vi.fn(
+      (_workItemId: string, destination: BoardMoveDestination) =>
+        destination.statusIds?.includes("done")
+          ? {
+              allowed: false,
+              reason: "Сначала переведите задачу в работу.",
+              state: "BLOCKED" as const,
+            }
+          : { allowed: true, state: "ALLOWED" as const },
+    );
+    renderBoard({ getMoveValidation });
+
+    const accessibility = dndHarness.props?.accessibility;
+    expect(accessibility?.screenReaderInstructions?.draggable).toContain(
+      "Чтобы переместить задачу, нажмите Пробел или Enter.",
+    );
+    expect(
+      accessibility?.announcements?.onDragStart({ active: { id: "item-1" } }),
+    ).toBe("Задача PM-1 «Задача 1» выбрана для перемещения.");
+    expect(
+      accessibility?.announcements?.onDragOver({
+        active: { id: "item-1" },
+        over: { id: "status:done" },
+      }),
+    ).toBe(
+      "Колонка «Готово»: переход недоступен. Сначала переведите задачу в работу.",
+    );
+    expect(
+      accessibility?.announcements?.onDragCancel({ active: { id: "item-1" } }),
+    ).toBe("Перемещение задачи PM-1 «Задача 1» отменено.");
+  });
+
+  it("показывает устойчивое пустое состояние без DnD-контекста", () => {
+    renderBoard({ testColumns: [], views: [] });
+
+    expect(screen.getByRole("status")).toHaveTextContent("Доска пока не настроена");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Добавьте хотя бы одну колонку",
+    );
+    expect(dndHarness.props).toBeUndefined();
   });
 });

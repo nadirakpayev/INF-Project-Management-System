@@ -1208,6 +1208,14 @@ export function App() {
   ) {
     const item = state.workItems.find((candidate) => candidate.id === workItemId);
     if (!item) return;
+    if (
+      item.planningBucket === "ACTIVE" &&
+      item.assigneeId === assigneeId &&
+      item.startDate === startDate &&
+      item.dueDate === dueDate
+    ) {
+      return;
+    }
     const commands: DomainCommand[] = [
       {
         type: "SCHEDULE_WORK_ITEM",

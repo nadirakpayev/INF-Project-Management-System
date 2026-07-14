@@ -2,7 +2,6 @@ import {
   DndContext,
   KeyboardSensor,
   PointerSensor,
-  closestCenter,
   useDraggable,
   useDroppable,
   useSensor,
@@ -44,7 +43,6 @@ import type {
   IsoDate,
 } from "../../domain/types";
 import {
-  getDroppedSchedule,
   getModeLevel,
   getModeMinutes,
   shiftResourceWeek,
@@ -52,6 +50,15 @@ import {
   type ResourcePlanningMode,
   type ResourcePlanningTab,
 } from "./capacity-model";
+import {
+  RESOURCE_ANNOUNCEMENTS,
+  RESOURCE_SCREEN_READER_INSTRUCTIONS,
+  getResourceDropSchedule,
+  resourceCollisionDetection,
+  resourceKeyboardCoordinates,
+  type ResourceDragTaskData,
+  type ResourceDropDayData,
+} from "./resource-dnd";
 import {
   buildScopedResourcePlanningModel,
   type ResourcePlanningScope,
@@ -99,15 +106,6 @@ const FULL_DATE_FORMATTER = new Intl.DateTimeFormat("ru-RU", {
   year: "numeric",
   timeZone: "UTC",
 });
-
-interface DragTaskData {
-  workItemId: EntityId;
-}
-
-interface DropDayData {
-  date: IsoDate;
-  userId: EntityId;
-}
 
 type TimelineStyle = CSSProperties & {
   "--resource-lanes": number;
@@ -234,6 +232,7 @@ function DraggablePoolItem({
   onOpen: (workItemId: EntityId) => void;
   showProjectContext: boolean;
 }) {
+  const canDrag = canSchedule && !item.missingEstimate;
   const {
     attributes,
     isDragging,
@@ -243,8 +242,13 @@ function DraggablePoolItem({
     transform,
   } = useDraggable({
     id: `resource-pool:${item.workItem.id}`,
-    data: { workItemId: item.workItem.id } satisfies DragTaskData,
-    disabled: !canSchedule,
+    data: {
+      workItemId: item.workItem.id,
+      workItemKey: item.key,
+      workItemTitle: item.workItem.title,
+    } satisfies ResourceDragTaskData,
+    disabled: !canDrag,
+    attributes: { roleDescription: "перетаскиваемая задача" },
   });
 
   return (
@@ -252,7 +256,8 @@ function DraggablePoolItem({
       ref={setNodeRef}
       className="resource-pool-item"
       data-dragging={isDragging}
-      data-scheduling-disabled={!canSchedule}
+      data-scheduling-disabled={!canDrag}
+      data-missing-estimate={item.missingEstimate}
       style={{ transform: CSS.Translate.toString(transform) }}
     >
       <a
@@ -278,16 +283,20 @@ function DraggablePoolItem({
         ref={setActivatorNodeRef}
         className="resource-pool-item__drag"
         type="button"
-        disabled={!canSchedule}
+        disabled={!canDrag}
         aria-label={
-          canSchedule
-            ? `Запланировать ${item.key} перетаскиванием`
-            : `Планирование ${item.key} недоступно`
+          !canSchedule
+            ? `Планирование ${item.key} недоступно`
+            : item.missingEstimate
+              ? `Сначала задайте оставшуюся оценку для ${item.key}`
+              : `Запланировать ${item.key} перетаскиванием`
         }
         title={
-          canSchedule
-            ? "Перетащите на участника и рабочий день"
-            : "Недоступно: нет прав изменять план"
+          !canSchedule
+            ? "Недоступно: нет прав изменять план"
+            : item.missingEstimate
+              ? "Нельзя запланировать: сначала задайте оставшуюся оценку"
+              : "Перетащите на участника и рабочий день"
         }
       >
         <GripVertical size={16} aria-hidden="true" />
@@ -305,6 +314,7 @@ function DroppableResourceDay({
   scopeKind,
   today,
   userId,
+  userName,
 }: {
   canSchedule: boolean;
   day: ScopedResourceDayMetrics;
@@ -314,10 +324,17 @@ function DroppableResourceDay({
   scopeKind: ResourcePlanningScope["kind"];
   today: IsoDate;
   userId: EntityId;
+  userName: string;
 }) {
+  const dateLabel = FULL_DATE_FORMATTER.format(parseDate(day.date));
   const { isOver, setNodeRef } = useDroppable({
     id: `resource-day:${userId}:${day.date}`,
-    data: { date: day.date, userId } satisfies DropDayData,
+    data: {
+      date: day.date,
+      dateLabel,
+      userId,
+      userName,
+    } satisfies ResourceDropDayData,
     disabled: !canSchedule,
   });
   const actualMinutes = showScopedSlice
@@ -371,22 +388,40 @@ function DraggableTaskBar({
   canSchedule,
   color,
   onOpen,
+  sourceAnchorDate,
+  sourceUserId,
 }: {
   allocation: ScopedResourceTaskAllocation;
   canSchedule: boolean;
   color: string;
   onOpen: (workItemId: EntityId) => void;
+  sourceAnchorDate: IsoDate;
+  sourceUserId: EntityId;
 }) {
+  const hasEstimate =
+    allocation.workItem.remainingEstimateMinutes !== undefined ||
+    allocation.workItem.originalEstimateMinutes !== undefined;
+  const canDrag = canSchedule && hasEstimate;
   const {
     attributes,
     isDragging,
     listeners,
+    setActivatorNodeRef,
     setNodeRef,
     transform,
   } = useDraggable({
     id: `resource-bar:${allocation.workItem.id}`,
-    data: { workItemId: allocation.workItem.id } satisfies DragTaskData,
-    disabled: !canSchedule,
+    data: {
+      workItemId: allocation.workItem.id,
+      workItemKey: allocation.key,
+      workItemTitle: allocation.workItem.title,
+      sourceAnchor: {
+        date: sourceAnchorDate,
+        userId: sourceUserId,
+      },
+    } satisfies ResourceDragTaskData,
+    disabled: !canDrag,
+    attributes: { roleDescription: "перетаскиваемая задача" },
   });
   const style: TaskStyle = {
     "--resource-task-color": color,
@@ -396,27 +431,53 @@ function DraggableTaskBar({
   };
 
   return (
-    <a
-      {...(canSchedule ? attributes : {})}
-      {...(canSchedule ? listeners : {})}
+    <div
       ref={setNodeRef}
       className="resource-task-bar"
       data-dragging={isDragging}
-      data-scheduling-disabled={!canSchedule}
-      draggable={false}
-      href={workItemRoutePath(allocation.key)}
-      role="link"
+      data-scheduling-disabled={!canDrag}
+      data-missing-estimate={!hasEstimate}
       style={style}
-      onClick={(event) =>
-        openWorkItemFromLink(event, allocation.workItem.id, onOpen)
-      }
-      aria-label={`${allocation.key}: открыть задачу${canSchedule ? ", можно перенести в плане" : ", планирование недоступно"}`}
-      title={`${allocation.key}: ${allocation.workItem.title}. ${formatResourceMinutes(allocation.visiblePlannedMinutes)} за выбранный период${canSchedule ? ". Перетащите, чтобы изменить план" : ". Нет прав изменять план"}`}
     >
-      <span>{allocation.key}</span>
-      <strong>{allocation.workItem.title}</strong>
-      <small>{formatResourceMinutes(allocation.visiblePlannedMinutes)}</small>
-    </a>
+      <button
+        {...attributes}
+        {...listeners}
+        ref={setActivatorNodeRef}
+        className="resource-task-bar__drag"
+        type="button"
+        disabled={!canDrag}
+        aria-label={
+          !canSchedule
+            ? `Перенос ${allocation.key} недоступен`
+            : !hasEstimate
+              ? `Сначала задайте оставшуюся оценку для ${allocation.key}`
+              : `Перенести ${allocation.key} в плане ресурсов`
+        }
+        title={
+          !canSchedule
+            ? "Недоступно: нет прав изменять план"
+            : !hasEstimate
+              ? "Нельзя перенести: сначала задайте оставшуюся оценку"
+              : "Перетащите, чтобы изменить исполнителя или дату начала"
+        }
+      >
+        <GripVertical size={14} aria-hidden="true" />
+      </button>
+      <a
+        className="resource-task-bar__link"
+        draggable={false}
+        href={workItemRoutePath(allocation.key)}
+        onClick={(event) =>
+          openWorkItemFromLink(event, allocation.workItem.id, onOpen)
+        }
+        aria-label={`${allocation.key}: открыть задачу`}
+        title={`${allocation.key}: ${allocation.workItem.title}. ${formatResourceMinutes(allocation.visiblePlannedMinutes)} за выбранный период`}
+      >
+        <span>{allocation.key}</span>
+        <strong>{allocation.workItem.title}</strong>
+        <small>{formatResourceMinutes(allocation.visiblePlannedMinutes)}</small>
+      </a>
+    </div>
   );
 }
 
@@ -492,6 +553,7 @@ function ResourceTimelineRow({
             scopeKind={scopeKind}
             today={today}
             userId={row.user.id}
+            userName={row.user.displayName}
           />
         ))}
         {row.allocations.map((allocation) => (
@@ -505,6 +567,8 @@ function ResourceTimelineRow({
             }
             key={allocation.workItem.id}
             onOpen={onOpenWorkItem}
+            sourceAnchorDate={row.days[allocation.startColumn - 1]!.date}
+            sourceUserId={row.user.id}
           />
         ))}
       </div>
@@ -949,21 +1013,38 @@ export function ResourcePlanningView({
   );
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: resourceKeyboardCoordinates,
+      scrollBehavior: "auto",
+    }),
   );
 
   function handleDragEnd(event: DragEndEvent) {
     if (!canSchedule) return;
-    const taskData = event.active.data.current as DragTaskData | undefined;
-    const dayData = event.over?.data.current as DropDayData | undefined;
+    const taskData = event.active.data.current as
+      | ResourceDragTaskData
+      | undefined;
+    const dayData = event.over?.data.current as ResourceDropDayData | undefined;
     if (!taskData?.workItemId || !dayData?.userId || !dayData.date) return;
 
     const workItem = workItemsById.get(taskData.workItemId);
     if (!workItem) return;
-    const schedule = getDroppedSchedule(workItem, dayData.date);
+    if (
+      workItem.remainingEstimateMinutes === undefined &&
+      workItem.originalEstimateMinutes === undefined
+    ) {
+      return;
+    }
+    const schedule = getResourceDropSchedule(
+      workItem,
+      dayData.userId,
+      dayData.date,
+      taskData.sourceAnchor,
+    );
+    if (!schedule) return;
     onScheduleWorkItem(
       workItem.id,
-      dayData.userId,
+      schedule.assigneeId,
       schedule.startDate,
       schedule.dueDate,
     );
@@ -1149,8 +1230,12 @@ export function ResourcePlanningView({
       <SummaryStrip model={model} />
 
       <DndContext
+        accessibility={{
+          announcements: RESOURCE_ANNOUNCEMENTS,
+          screenReaderInstructions: RESOURCE_SCREEN_READER_INSTRUCTIONS,
+        }}
         sensors={sensors}
-        collisionDetection={closestCenter}
+        collisionDetection={resourceCollisionDetection}
         onDragEnd={handleDragEnd}
       >
         <div
