@@ -128,10 +128,9 @@ release_snapshot_restore() {
     export PGPASSWORD="${POSTGRES_PASSWORD}"
     exec psql --no-psqlrc --quiet \
       --set=ON_ERROR_STOP=1 \
-      --set=target_database="${POSTGRES_DB}" \
       --username="${POSTGRES_USER}" \
-      --dbname=postgres \
-      --command="SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'\''target_database'\'' AND pid <> pg_backend_pid();"
+      --dbname="${POSTGRES_DB}" \
+      --command="SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid();"
   '; then
     echo "Cannot terminate database sessions before release rollback." >&2
     return 1

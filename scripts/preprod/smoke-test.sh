@@ -109,13 +109,14 @@ assert_response_contains /overview '<div id="root"></div>'
 assert_response_contains /inbox '<div id="root"></div>'
 assert_response_contains /resources '<div id="root"></div>'
 assert_response_contains /projects/PM/resources '<div id="root"></div>'
+assert_response_contains /projects/PM/decisions '<div id="root"></div>'
 assert_response_contains /projects/SMOKE/board '<div id="root"></div>'
 assert_response_contains '/browse/SMOKE-1?view=panel' '<div id="root"></div>'
 assert_response_contains /api/health/live '"status":"live"'
 assert_response_contains /api/health/ready '"status":"ready"'
 assert_response_contains /api/health/live '"version":"0.14.0"'
 assert_response_contains /api/health/ready '"version":"0.14.0"'
-assert_response_contains /api/state '"schemaVersion":4'
+assert_response_contains /api/state '"schemaVersion":5'
 
 assert_response_header_contains / X-Content-Type-Options nosniff
 assert_response_header_contains / Referrer-Policy same-origin
