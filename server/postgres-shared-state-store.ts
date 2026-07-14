@@ -2,6 +2,7 @@ import { Pool, type PoolClient, type PoolConfig } from "pg";
 
 import { assertDomainStateIntegrity } from "../src/domain/invariants";
 import type { DomainState } from "../src/domain/types";
+import { migrateDomainState } from "../src/data/domain-state-migrations";
 import {
   DEFAULT_RECEIPT_MAX_ROWS,
   DEFAULT_RECEIPT_RETENTION_HOURS,
@@ -127,6 +128,7 @@ export class PostgresSharedStateStore implements SharedStateStore {
     const client = await this.pool.connect();
     try {
       await client.query("begin");
+      await this.setLocalStatementTimeout(client);
       await client.query("select pg_advisory_xact_lock(873421, 1)");
       await client.query(`
         create table if not exists inf_shared_state (
@@ -172,6 +174,64 @@ export class PostgresSharedStateStore implements SharedStateStore {
         `,
         [PRIMARY_STATE_ID, seedState.schemaVersion, JSON.stringify(seedState)],
       );
+
+      const storedResult = await client.query<StateRow>(
+        `
+          select revision, schema_version, state, updated_at
+          from inf_shared_state
+          where id = $1
+          for update
+        `,
+        [PRIMARY_STATE_ID],
+      );
+      const storedRow = storedResult.rows[0];
+      if (!storedRow) {
+        throw new SharedStateStoreError(
+          "STORE_NOT_INITIALIZED",
+          "Primary shared state row is missing after initialization.",
+        );
+      }
+      const payloadVersion =
+        typeof storedRow.state === "object" &&
+        storedRow.state !== null &&
+        !Array.isArray(storedRow.state)
+          ? (storedRow.state as { schemaVersion?: unknown }).schemaVersion
+          : undefined;
+      if (storedRow.schema_version !== payloadVersion) {
+        throw new SharedStateStoreError(
+          "STATE_CORRUPTED",
+          "Stored schema version does not match the shared state payload.",
+        );
+      }
+      let migration: ReturnType<typeof migrateDomainState>;
+      try {
+        migration = migrateDomainState(storedRow.state);
+        assertDomainStateIntegrity(migration.state);
+      } catch (cause) {
+        throw new SharedStateStoreError(
+          "STATE_CORRUPTED",
+          "Stored shared domain state could not be migrated.",
+          { cause },
+        );
+      }
+      if (migration.migrated) {
+        await client.query(
+          `
+            update inf_shared_state
+            set
+              revision = revision + 1,
+              schema_version = $2,
+              state = $3::jsonb,
+              updated_at = clock_timestamp()
+            where id = $1
+          `,
+          [
+            PRIMARY_STATE_ID,
+            migration.state.schemaVersion,
+            JSON.stringify(migration.state),
+          ],
+        );
+      }
       await client.query("commit");
     } catch (error) {
       await client.query("rollback");

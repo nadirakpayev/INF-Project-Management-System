@@ -1,4 +1,9 @@
-export const DOMAIN_SCHEMA_VERSION = 2 as const;
+export const DOMAIN_SCHEMA_VERSION = 3 as const;
+export const MAX_SAVED_VIEW_CONDITIONS = 20;
+export const MAX_SAVED_VIEW_CONFIGURATION_ENCODED_LENGTH = 5_500;
+export const MAX_SAVED_VIEW_FILTER_VALUES = 100;
+export const MAX_SAVED_VIEW_FILTER_VALUE_LENGTH = 256;
+export const MAX_SAVED_VIEW_SORT_FIELDS = 3;
 
 export type EntityId = string;
 export type IsoDate = string;
@@ -44,6 +49,72 @@ export const NOTIFICATION_KINDS = [
   "WATCHED_STATUS",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+
+export const SAVED_VIEW_VISIBILITIES = ["PERSONAL", "SHARED"] as const;
+export const SAVED_VIEW_FILTER_MATCHES = ["ALL", "ANY"] as const;
+export const SAVED_VIEW_FILTER_FIELDS = [
+  "TYPE",
+  "STATUS",
+  "ASSIGNEE",
+  "PRIORITY",
+  "PLANNING_BUCKET",
+  "PROJECT",
+  "STAGE",
+  "LABEL",
+  "DUE_DATE",
+] as const;
+export const SAVED_VIEW_FILTER_OPERATORS = [
+  "IS",
+  "IS_NOT",
+  "IN",
+  "NOT_IN",
+  "CONTAINS",
+  "IS_EMPTY",
+  "IS_NOT_EMPTY",
+  "BEFORE",
+  "AFTER",
+  "ON_OR_BEFORE",
+  "ON_OR_AFTER",
+] as const;
+export const SAVED_VIEW_SORT_FIELDS = [
+  "UPDATED_AT",
+  "CREATED_AT",
+  "DUE_DATE",
+  "PRIORITY",
+  "STATUS",
+  "TITLE",
+  "PROJECT",
+  "ASSIGNEE",
+] as const;
+export const SORT_DIRECTIONS = ["ASC", "DESC"] as const;
+
+export type SavedViewVisibility = (typeof SAVED_VIEW_VISIBILITIES)[number];
+export type SavedViewFilterMatch = (typeof SAVED_VIEW_FILTER_MATCHES)[number];
+export type SavedViewFilterField = (typeof SAVED_VIEW_FILTER_FIELDS)[number];
+export type SavedViewFilterOperator =
+  (typeof SAVED_VIEW_FILTER_OPERATORS)[number];
+export type SavedViewSortField = (typeof SAVED_VIEW_SORT_FIELDS)[number];
+export type SortDirection = (typeof SORT_DIRECTIONS)[number];
+
+export type SavedWorkItemViewLocation =
+  | { type: "WORKSPACE" }
+  | { type: "PROJECT"; projectId: EntityId };
+
+export interface SavedWorkItemViewCondition {
+  field: SavedViewFilterField;
+  operator: SavedViewFilterOperator;
+  value?: string | string[];
+}
+
+export interface SavedWorkItemViewQuery {
+  match: SavedViewFilterMatch;
+  conditions: SavedWorkItemViewCondition[];
+}
+
+export interface SavedWorkItemViewSort {
+  field: SavedViewSortField;
+  direction: SortDirection;
+}
 
 export interface Workspace extends BaseEntity {
   name: string;
@@ -206,6 +277,22 @@ export interface ActiveTimer {
   startedAt: IsoDateTime;
 }
 
+export interface SavedWorkItemView extends BaseEntity {
+  workspaceId: EntityId;
+  ownerId: EntityId;
+  name: string;
+  visibility: SavedViewVisibility;
+  location: SavedWorkItemViewLocation;
+  query: SavedWorkItemViewQuery;
+  sort: SavedWorkItemViewSort[];
+}
+
+export interface SavedViewFavorite extends BaseEntity {
+  workspaceId: EntityId;
+  viewId: EntityId;
+  userId: EntityId;
+}
+
 export interface Notification extends BaseEntity {
   occurredAt: IsoDateTime;
   userId: EntityId;
@@ -285,5 +372,7 @@ export interface DomainState {
   worklogs: Worklog[];
   activeTimers: ActiveTimer[];
   activityEvents: ActivityEvent[];
+  savedWorkItemViews: SavedWorkItemView[];
+  savedViewFavorites: SavedViewFavorite[];
   notifications?: Notification[];
 }

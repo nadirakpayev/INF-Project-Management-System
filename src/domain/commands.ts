@@ -47,6 +47,11 @@ import {
   type ProjectHealth,
   type ProjectStage,
   type ProjectStatus,
+  type SavedViewVisibility,
+  type SavedWorkItemView,
+  type SavedWorkItemViewLocation,
+  type SavedWorkItemViewQuery,
+  type SavedWorkItemViewSort,
   type TeamMember,
   type User,
   type UserStatus,
@@ -143,6 +148,32 @@ export interface UpdateWorkItemInput {
   labels?: string[];
   parentId?: EntityId | null;
   directStageId?: EntityId | null;
+}
+
+export interface BulkUpdateWorkItemsInput {
+  statusId?: EntityId;
+  assigneeId?: EntityId | null;
+  priority?: WorkItemPriority;
+  planningBucket?: PlanningBucket;
+  stageId?: EntityId | null;
+}
+
+export interface CreateSavedViewInput {
+  id?: EntityId;
+  workspaceId: EntityId;
+  name: string;
+  visibility: SavedViewVisibility;
+  location: SavedWorkItemViewLocation;
+  query: SavedWorkItemViewQuery;
+  sort: SavedWorkItemViewSort[];
+}
+
+export interface UpdateSavedViewInput {
+  name?: string;
+  visibility?: SavedViewVisibility;
+  location?: SavedWorkItemViewLocation;
+  query?: SavedWorkItemViewQuery;
+  sort?: SavedWorkItemViewSort[];
 }
 
 export interface MoveWorkItemInput {
@@ -247,6 +278,12 @@ export type DomainCommand =
       workItemId: EntityId;
       input: UpdateWorkItemInput;
     }
+  | {
+      type: "BULK_UPDATE_WORK_ITEMS";
+      actorId: EntityId;
+      workItemIds: EntityId[];
+      input: BulkUpdateWorkItemsInput;
+    }
   | { type: "ARCHIVE_WORK_ITEM"; actorId: EntityId; workItemId: EntityId }
   | {
       type: "MOVE_WORK_ITEM";
@@ -311,7 +348,25 @@ export type DomainCommand =
       notificationId: EntityId;
       read: boolean;
     }
-  | { type: "MARK_ALL_NOTIFICATIONS_READ"; actorId: EntityId };
+  | { type: "MARK_ALL_NOTIFICATIONS_READ"; actorId: EntityId }
+  | {
+      type: "CREATE_SAVED_VIEW";
+      actorId: EntityId;
+      input: CreateSavedViewInput;
+    }
+  | {
+      type: "UPDATE_SAVED_VIEW";
+      actorId: EntityId;
+      viewId: EntityId;
+      input: UpdateSavedViewInput;
+    }
+  | { type: "DELETE_SAVED_VIEW"; actorId: EntityId; viewId: EntityId }
+  | {
+      type: "SET_SAVED_VIEW_FAVORITE";
+      actorId: EntityId;
+      viewId: EntityId;
+      favorite: boolean;
+    };
 
 interface ResolvedContext {
   now: () => string;
@@ -1427,6 +1482,207 @@ function updateWorkItem(
   });
 }
 
+function bulkUpdateWorkItems(
+  state: DomainState,
+  actorId: EntityId,
+  workItemIds: EntityId[],
+  input: BulkUpdateWorkItemsInput,
+  context: ResolvedContext,
+): DomainState {
+  if (workItemIds.length === 0 || workItemIds.length > 100) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Для массового изменения выберите от 1 до 100 задач.",
+    );
+  }
+  if (new Set(workItemIds).size !== workItemIds.length) {
+    throw new DomainError(
+      "INVALID_INPUT",
+      "Список задач для массового изменения содержит повторы.",
+    );
+  }
+  if (
+    !["statusId", "assigneeId", "priority", "planningBucket", "stageId"].some(
+      (key) => key in input,
+    )
+  ) {
+    throw new DomainError("INVALID_INPUT", "Не выбраны поля для массового изменения.");
+  }
+
+  const items = workItemIds.map((workItemId) => getWorkItemOrThrow(state, workItemId));
+  const projects = items.map((item) => getProjectOrThrow(state, item.projectId));
+  const transitionByWorkItemId = new Map<
+    EntityId,
+    { id: EntityId; name: string }
+  >();
+  for (const [index, item] of items.entries()) {
+    const project = projects[index];
+    assertPermission(state, actorId, "EDIT_WORK_ITEMS", project.workspaceId);
+    assertProjectMutable(project);
+    if (item.archivedAt) {
+      throw new DomainError(
+        "INVALID_INPUT",
+        "Архивные задачи нельзя изменять массово.",
+        { workItemId: item.id },
+      );
+    }
+    if (
+      "assigneeId" in input &&
+      input.assigneeId !== null &&
+      !isActiveWorkspaceMember(state, input.assigneeId!, project.workspaceId)
+    ) {
+      throw new DomainError(
+        "INVALID_INPUT",
+        "Исполнитель должен быть активным участником рабочей области задачи.",
+        { workItemId: item.id, assigneeId: input.assigneeId },
+      );
+    }
+    if (input.statusId !== undefined && input.statusId !== item.statusId) {
+      const transition = state.workflowTransitions.find(
+        (candidate) =>
+          candidate.toStatusId === input.statusId &&
+          (candidate.fromStatusId === "ANY" || candidate.fromStatusId === item.statusId) &&
+          getWorkflowForType(state, item.projectId, item.typeId).id ===
+            candidate.workflowId,
+      );
+      if (!transition) {
+        throw new DomainError(
+          "INVALID_TRANSITION",
+          "Для одной или нескольких задач переход в выбранный статус недоступен.",
+          { workItemId: item.id, statusId: input.statusId },
+        );
+      }
+      assertTransitionAvailable(state, item.id, transition.id, actorId);
+      transitionByWorkItemId.set(item.id, {
+        id: transition.id,
+        name: transition.name,
+      });
+    }
+  }
+
+  if ("stageId" in input) {
+    const projectIds = new Set(items.map((item) => item.projectId));
+    if (projectIds.size !== 1) {
+      throw new DomainError(
+        "INVALID_STAGE",
+        "Этап можно массово изменить только у задач одного проекта.",
+      );
+    }
+    if (input.stageId !== null) {
+      const stage = getStageOrThrow(state, input.stageId!);
+      if (stage.projectId !== items[0].projectId) {
+        throw new DomainError(
+          "INVALID_STAGE",
+          "Выбранный этап не принадлежит проекту задач.",
+          { stageId: stage.id, projectId: items[0].projectId },
+        );
+      }
+    }
+  }
+
+  const timestamp = context.now();
+  const changedById = new Map<EntityId, { before: WorkItem; after: WorkItem }>();
+  for (const item of items) {
+    const candidate: WorkItem = { ...item };
+    if (input.statusId !== undefined && input.statusId !== candidate.statusId) {
+      candidate.statusId = input.statusId;
+      const status = getWorkflowStatusOrThrow(state, input.statusId);
+      candidate.completedAt =
+        status.category === "DONE" ? candidate.completedAt ?? timestamp : undefined;
+    }
+    if ("assigneeId" in input) {
+      if (input.assigneeId === null) delete candidate.assigneeId;
+      else candidate.assigneeId = input.assigneeId;
+    }
+    if (input.priority !== undefined) candidate.priority = input.priority;
+    if (input.planningBucket !== undefined) {
+      candidate.planningBucket = input.planningBucket;
+    }
+    if ("stageId" in input) {
+      if (input.stageId === null) delete candidate.directStageId;
+      else candidate.directStageId = input.stageId;
+    }
+
+    const changed =
+      candidate.statusId !== item.statusId ||
+      candidate.assigneeId !== item.assigneeId ||
+      candidate.priority !== item.priority ||
+      candidate.planningBucket !== item.planningBucket ||
+      candidate.directStageId !== item.directStageId;
+    if (changed) {
+      candidate.updatedAt = timestamp;
+      changedById.set(item.id, { before: item, after: candidate });
+    }
+  }
+  if (changedById.size === 0) return state;
+
+  const candidateState: DomainState = {
+    ...state,
+    workItems: state.workItems.map(
+      (item) => changedById.get(item.id)?.after ?? item,
+    ),
+  };
+  for (const { after } of changedById.values()) {
+    assertWorkItemPlacementValid(candidateState, after);
+    for (const child of getWorkItemChildren(candidateState, after.id)) {
+      assertWorkItemPlacementValid(candidateState, child);
+    }
+  }
+
+  let nextState = candidateState;
+  for (const { before, after } of changedById.values()) {
+    const pendingNotifications: PendingNotification[] = [];
+    if (after.assigneeId && after.assigneeId !== before.assigneeId) {
+      pendingNotifications.push({ userId: after.assigneeId, kind: "ASSIGNED" });
+    }
+    if (after.statusId !== before.statusId) {
+      pendingNotifications.push(
+        ...(after.watcherIds ?? []).map((userId) => ({
+          userId,
+          kind: "WATCHED_STATUS" as const,
+        })),
+      );
+    }
+    if (pendingNotifications.length > 0) {
+      nextState = addNotifications(
+        nextState,
+        context,
+        after,
+        actorId,
+        pendingNotifications,
+      );
+    }
+    const transition = transitionByWorkItemId.get(after.id);
+    nextState = addActivity(nextState, context, {
+      entityType: "WORK_ITEM",
+      entityId: after.id,
+      actorId,
+      eventType: "WORK_ITEM_UPDATED",
+      before: {
+        statusId: before.statusId,
+        assigneeId: before.assigneeId,
+        priority: before.priority,
+        planningBucket: before.planningBucket,
+        directStageId: before.directStageId,
+      },
+      after: {
+        statusId: after.statusId,
+        assigneeId: after.assigneeId,
+        priority: after.priority,
+        planningBucket: after.planningBucket,
+        directStageId: after.directStageId,
+      },
+      metadata: {
+        bulk: true,
+        ...(transition
+          ? { transitionId: transition.id, transitionName: transition.name }
+          : {}),
+      },
+    });
+  }
+  return nextState;
+}
+
 function resolveMovedStatusId(
   state: DomainState,
   item: WorkItem,
@@ -2349,6 +2605,179 @@ function markAllNotificationsRead(
   };
 }
 
+function cloneSavedViewConfig<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function getSavedViewOrThrow(
+  state: DomainState,
+  viewId: EntityId,
+): SavedWorkItemView {
+  const view = state.savedWorkItemViews.find((candidate) => candidate.id === viewId);
+  if (!view) {
+    throw new DomainError("NOT_FOUND", "Сохранённый вид не найден.", { viewId });
+  }
+  return view;
+}
+
+function assertSavedViewWorkspaceMember(
+  state: DomainState,
+  actorId: EntityId,
+  workspaceId: EntityId,
+): void {
+  if (!isActiveWorkspaceMember(state, actorId, workspaceId)) {
+    throw new DomainError(
+      "FORBIDDEN",
+      "Сохранённые виды доступны только активным участникам рабочей области.",
+      { actorId, workspaceId },
+    );
+  }
+}
+
+function assertSavedViewCandidateIntegrity(candidate: DomainState): void {
+  try {
+    assertDomainStateIntegrity(candidate);
+  } catch (error) {
+    if (error instanceof DomainError && error.code === "CORRUPTED_STATE") {
+      throw new DomainError("INVALID_INPUT", error.message, error.details);
+    }
+    throw error;
+  }
+}
+
+function createSavedView(
+  state: DomainState,
+  actorId: EntityId,
+  input: CreateSavedViewInput,
+  context: ResolvedContext,
+): DomainState {
+  assertSavedViewWorkspaceMember(state, actorId, input.workspaceId);
+  if (input.id && state.savedWorkItemViews.some((view) => view.id === input.id)) {
+    throw new DomainError("DUPLICATE_KEY", "Сохранённый вид с таким id уже существует.");
+  }
+  const timestamp = context.now();
+  const view: SavedWorkItemView = {
+    id: input.id ?? context.createId("saved-view"),
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    workspaceId: input.workspaceId,
+    ownerId: actorId,
+    name: assertNonEmpty(input.name, "Название сохранённого вида"),
+    visibility: input.visibility,
+    location: cloneSavedViewConfig(input.location),
+    query: cloneSavedViewConfig(input.query),
+    sort: cloneSavedViewConfig(input.sort),
+  };
+  const candidate = {
+    ...state,
+    savedWorkItemViews: [...state.savedWorkItemViews, view],
+  };
+  assertSavedViewCandidateIntegrity(candidate);
+  return candidate;
+}
+
+function updateSavedView(
+  state: DomainState,
+  actorId: EntityId,
+  viewId: EntityId,
+  input: UpdateSavedViewInput,
+  context: ResolvedContext,
+): DomainState {
+  const current = getSavedViewOrThrow(state, viewId);
+  assertSavedViewWorkspaceMember(state, actorId, current.workspaceId);
+  if (current.visibility === "PERSONAL" && current.ownerId !== actorId) {
+    throw new DomainError("FORBIDDEN", "Личный сохранённый вид может изменять только владелец.");
+  }
+  const candidate: SavedWorkItemView = {
+    ...current,
+    updatedAt: context.now(),
+    ...(input.name !== undefined
+      ? { name: assertNonEmpty(input.name, "Название сохранённого вида") }
+      : {}),
+    ...(input.visibility !== undefined ? { visibility: input.visibility } : {}),
+    ...(input.location !== undefined
+      ? { location: cloneSavedViewConfig(input.location) }
+      : {}),
+    ...(input.query !== undefined ? { query: cloneSavedViewConfig(input.query) } : {}),
+    ...(input.sort !== undefined ? { sort: cloneSavedViewConfig(input.sort) } : {}),
+  };
+  const candidateState = {
+    ...state,
+    savedWorkItemViews: state.savedWorkItemViews.map((view) =>
+      view.id === viewId ? candidate : view,
+    ),
+    savedViewFavorites:
+      candidate.visibility === "PERSONAL"
+        ? state.savedViewFavorites.filter(
+            (favorite) =>
+              favorite.viewId !== candidate.id || favorite.userId === candidate.ownerId,
+          )
+        : state.savedViewFavorites,
+  };
+  assertSavedViewCandidateIntegrity(candidateState);
+  return candidateState;
+}
+
+function deleteSavedView(
+  state: DomainState,
+  actorId: EntityId,
+  viewId: EntityId,
+): DomainState {
+  const current = getSavedViewOrThrow(state, viewId);
+  assertSavedViewWorkspaceMember(state, actorId, current.workspaceId);
+  if (current.ownerId !== actorId) {
+    throw new DomainError("FORBIDDEN", "Удалить сохранённый вид может только владелец.");
+  }
+  return {
+    ...state,
+    savedWorkItemViews: state.savedWorkItemViews.filter((view) => view.id !== viewId),
+    savedViewFavorites: state.savedViewFavorites.filter(
+      (favorite) => favorite.viewId !== viewId,
+    ),
+  };
+}
+
+function setSavedViewFavorite(
+  state: DomainState,
+  actorId: EntityId,
+  viewId: EntityId,
+  favorite: boolean,
+  context: ResolvedContext,
+): DomainState {
+  const view = getSavedViewOrThrow(state, viewId);
+  assertSavedViewWorkspaceMember(state, actorId, view.workspaceId);
+  if (view.visibility === "PERSONAL" && view.ownerId !== actorId) {
+    throw new DomainError("FORBIDDEN", "Личный сохранённый вид недоступен.");
+  }
+  const existing = state.savedViewFavorites.find(
+    (entry) => entry.viewId === viewId && entry.userId === actorId,
+  );
+  if (favorite === Boolean(existing)) return state;
+  if (!favorite) {
+    return {
+      ...state,
+      savedViewFavorites: state.savedViewFavorites.filter(
+        (entry) => entry.id !== existing!.id,
+      ),
+    };
+  }
+  const timestamp = context.now();
+  return {
+    ...state,
+    savedViewFavorites: [
+      ...state.savedViewFavorites,
+      {
+        id: context.createId("saved-view-favorite"),
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        workspaceId: view.workspaceId,
+        viewId,
+        userId: actorId,
+      },
+    ],
+  };
+}
+
 export function applyDomainCommand(
   state: DomainState,
   command: DomainCommand,
@@ -2446,6 +2875,15 @@ export function applyDomainCommand(
         state,
         command.actorId,
         command.workItemId,
+        command.input,
+        context,
+      );
+      break;
+    case "BULK_UPDATE_WORK_ITEMS":
+      nextState = bulkUpdateWorkItems(
+        state,
+        command.actorId,
+        command.workItemIds,
         command.input,
         context,
       );
@@ -2584,6 +3022,30 @@ export function applyDomainCommand(
       nextState = markAllNotificationsRead(
         state,
         command.actorId,
+        context,
+      );
+      break;
+    case "CREATE_SAVED_VIEW":
+      nextState = createSavedView(state, command.actorId, command.input, context);
+      break;
+    case "UPDATE_SAVED_VIEW":
+      nextState = updateSavedView(
+        state,
+        command.actorId,
+        command.viewId,
+        command.input,
+        context,
+      );
+      break;
+    case "DELETE_SAVED_VIEW":
+      nextState = deleteSavedView(state, command.actorId, command.viewId);
+      break;
+    case "SET_SAVED_VIEW_FAVORITE":
+      nextState = setSavedViewFavorite(
+        state,
+        command.actorId,
+        command.viewId,
+        command.favorite,
         context,
       );
       break;

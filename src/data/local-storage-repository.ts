@@ -1,5 +1,6 @@
 import { assertDomainStateIntegrity } from "../domain/invariants";
 import { DOMAIN_SCHEMA_VERSION, type DomainState } from "../domain/types";
+import { migrateDomainState } from "./domain-state-migrations";
 import { createSeedState } from "./seed";
 import type {
   DomainRepository,
@@ -84,27 +85,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function migrateDomainState(candidate: Record<string, unknown>): DecodedState {
-  if (candidate.schemaVersion === DOMAIN_SCHEMA_VERSION) {
-    return { state: candidate as unknown as DomainState, migrated: false };
-  }
-  if (candidate.schemaVersion !== 1) {
-    throw new Error("Версия локальных данных не поддерживается.");
-  }
-
-  return {
-    state: {
-      ...candidate,
-      schemaVersion: DOMAIN_SCHEMA_VERSION,
-      worklogs: Array.isArray(candidate.worklogs) ? candidate.worklogs : [],
-      activeTimers: Array.isArray(candidate.activeTimers)
-        ? candidate.activeTimers
-        : [],
-    } as unknown as DomainState,
-    migrated: true,
-  };
-}
-
 function decodeEnvelope(raw: string): DecodedState {
   const parsed: unknown = JSON.parse(raw);
   if (!isRecord(parsed)) {
@@ -115,7 +95,9 @@ function decodeEnvelope(raw: string): DecodedState {
   const candidate =
     parsed.version === STORAGE_ENVELOPE_VERSION && "data" in parsed
       ? parsed.data
-      : parsed.schemaVersion === DOMAIN_SCHEMA_VERSION || parsed.schemaVersion === 1
+      : parsed.schemaVersion === DOMAIN_SCHEMA_VERSION ||
+          parsed.schemaVersion === 2 ||
+          parsed.schemaVersion === 1
         ? parsed
         : undefined;
 
@@ -146,6 +128,8 @@ function decodeEnvelope(raw: string): DecodedState {
     "worklogs",
     "activeTimers",
     "activityEvents",
+    "savedWorkItemViews",
+    "savedViewFavorites",
   ];
   if (
     typeof migratedCandidate.currentUserId !== "string" ||

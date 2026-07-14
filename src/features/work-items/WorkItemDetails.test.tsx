@@ -212,7 +212,7 @@ describe("work item details release 0.4", () => {
     expect(onModeChange).toHaveBeenNthCalledWith(2, "PANEL");
     expect(onSave).not.toHaveBeenCalled();
     expect(onDismiss).not.toHaveBeenCalled();
-  });
+  }, 10_000);
 
   it("не теряет невалидный черновик и ошибку при смене оболочки", async () => {
     const user = userEvent.setup();

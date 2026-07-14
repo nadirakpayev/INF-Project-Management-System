@@ -30,7 +30,7 @@ describe("R0 seed", () => {
 
   it("содержит реалистичные capacity, расписание, оценки и историю времени", () => {
     const state = createSeedState(new Date("2026-07-11T09:00:00.000Z"));
-    expect(state.schemaVersion).toBe(2);
+    expect(state.schemaVersion).toBe(3);
     expect(state.users.every((user) => (user.capacityMinutesPerDay ?? 0) > 0)).toBe(
       true,
     );
@@ -44,5 +44,7 @@ describe("R0 seed", () => {
       remainingEstimateMinutes: 420,
     });
     expect(state.activeTimers).toEqual([]);
+    expect(state.savedWorkItemViews).toEqual([]);
+    expect(state.savedViewFavorites).toEqual([]);
   });
 });

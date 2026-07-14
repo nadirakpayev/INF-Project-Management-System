@@ -34,6 +34,19 @@ describe("app routes", () => {
     );
   });
 
+  it("preserves list query parameters for addressable views", () => {
+    expect(parseAppRoute("/tasks", "?viewId=view-1&q=encoded")).toEqual({
+      section: "ALL_TASKS",
+      search: "?viewId=view-1&q=encoded",
+    });
+    expect(parseAppRoute("/projects/PM/list", "q=encoded")).toEqual({
+      section: "PROJECT",
+      projectKey: "PM",
+      projectTab: "LIST",
+      search: "?q=encoded",
+    });
+  });
+
   it("intercepts only an unmodified primary click", () => {
     const click = {
       altKey: false,

@@ -8,6 +8,7 @@ export interface AppRoute {
   section: AppSection;
   projectKey?: string;
   projectTab?: ProjectTab;
+  search?: string;
   taskViewMode?: TaskViewMode;
   workItemKey?: string;
 }
@@ -69,21 +70,39 @@ export function parseAppRoute(
   pathname: string,
   search = "",
 ): AppRoute {
+  const preservedSearch = search
+    ? search.startsWith("?")
+      ? search
+      : `?${search}`
+    : undefined;
   const parts = pathname.split("/").filter(Boolean);
   if (parts.length === 0 || parts[0] === "overview") {
-    return { section: "DASHBOARD" };
+    return {
+      section: "DASHBOARD",
+      ...(preservedSearch ? { search: preservedSearch } : {}),
+    };
   }
   if (parts.length === 1) {
     const section = Object.entries(SECTION_PATHS).find(
       ([, path]) => path === `/${parts[0]}`,
     )?.[0] as Exclude<AppSection, "PROJECT"> | undefined;
-    if (section) return { section };
+    if (section) {
+      return {
+        section,
+        ...(preservedSearch ? { search: preservedSearch } : {}),
+      };
+    }
   }
   if (parts[0] === "projects" && parts.length >= 2) {
     const projectKey = safeDecode(parts[1]!);
     const projectTab = PROJECT_TAB_BY_PATH[parts[2] ?? "board"] ?? "BOARD";
     if (projectKey) {
-      return { section: "PROJECT", projectKey, projectTab };
+      return {
+        section: "PROJECT",
+        projectKey,
+        projectTab,
+        ...(preservedSearch ? { search: preservedSearch } : {}),
+      };
     }
   }
   if (parts[0] === "browse" && parts.length === 2) {

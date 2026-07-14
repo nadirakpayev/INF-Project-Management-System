@@ -4,14 +4,17 @@ import Plus from "lucide-react/dist/esm/icons/plus.mjs";
 import { Button } from "../../components/ui/Button";
 import type { EntityId } from "../../domain/types";
 import { WorkItemList } from "./WorkItemList";
+import type { WorkItemSelectionProps } from "./WorkItemList";
 import type { WorkItemView } from "./view-model";
 
-interface BacklogViewProps {
+export interface BacklogViewProps {
   canCreate: boolean;
   canEdit: boolean;
   onCreate: () => void;
   onOpenItem: (workItemId: EntityId) => void;
   onToggleBucket: (workItemId: EntityId) => void;
+  preserveOrder?: boolean;
+  selection?: WorkItemSelectionProps;
   selectedItemId?: EntityId;
   views: WorkItemView[];
 }
@@ -22,6 +25,8 @@ export function BacklogView({
   onCreate,
   onOpenItem,
   onToggleBucket,
+  preserveOrder,
+  selection,
   selectedItemId,
   views,
 }: BacklogViewProps) {
@@ -53,6 +58,8 @@ export function BacklogView({
         emptyTitle="Бэклог пуст"
         views={views}
         selectedItemId={selectedItemId}
+        preserveOrder={preserveOrder}
+        selection={selection}
         onOpenItem={onOpenItem}
         onToggleBucket={onToggleBucket}
       />

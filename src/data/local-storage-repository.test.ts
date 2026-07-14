@@ -38,12 +38,16 @@ describe("LocalStorageDomainRepository", () => {
       workItems: Array<Record<string, unknown>>;
       worklogs?: unknown;
       activeTimers?: unknown;
+      savedWorkItemViews?: unknown;
+      savedViewFavorites?: unknown;
       projects: Array<{ id: string; name: string }>;
       comments: Array<{ id: string; body: string }>;
     };
     legacy.schemaVersion = 1;
     delete legacy.worklogs;
     delete legacy.activeTimers;
+    delete legacy.savedWorkItemViews;
+    delete legacy.savedViewFavorites;
     legacy.users.forEach((user) => delete user.capacityMinutesPerDay);
     legacy.workItems.forEach((item) => {
       delete item.startDate;
@@ -68,18 +72,26 @@ describe("LocalStorageDomainRepository", () => {
     const result = repository.load();
 
     expect(result.source).toBe("STORAGE");
-    expect(result.state.schemaVersion).toBe(2);
+    expect(result.state.schemaVersion).toBe(3);
     expect(result.state.worklogs).toEqual([]);
     expect(result.state.activeTimers).toEqual([]);
     expect(result.state.projects[0]).toMatchObject(originalProject);
     expect(result.state.comments[0]).toMatchObject(originalComment);
     const persisted = JSON.parse(storage.getItem(DEFAULT_STORAGE_KEY) ?? "{}") as {
-      data?: { schemaVersion?: number; worklogs?: unknown[]; activeTimers?: unknown[] };
+      data?: {
+        schemaVersion?: number;
+        worklogs?: unknown[];
+        activeTimers?: unknown[];
+        savedWorkItemViews?: unknown[];
+        savedViewFavorites?: unknown[];
+      };
     };
     expect(persisted.data).toMatchObject({
-      schemaVersion: 2,
+      schemaVersion: 3,
       worklogs: [],
       activeTimers: [],
+      savedWorkItemViews: [],
+      savedViewFavorites: [],
     });
   });
 
@@ -92,19 +104,43 @@ describe("LocalStorageDomainRepository", () => {
       schemaVersion: number;
       worklogs?: unknown;
       activeTimers?: unknown;
+      savedWorkItemViews?: unknown;
+      savedViewFavorites?: unknown;
       projects: Array<{ name: string }>;
     };
     legacy.schemaVersion = 1;
     delete legacy.worklogs;
     delete legacy.activeTimers;
+    delete legacy.savedWorkItemViews;
+    delete legacy.savedViewFavorites;
     legacy.projects[0].name = "Проект из v1";
 
     const preview = repository.previewImport(JSON.stringify(legacy));
 
     expect(preview.source).toBe("RAW_STATE");
-    expect(preview.state.schemaVersion).toBe(2);
+    expect(preview.state.schemaVersion).toBe(3);
     expect(preview.state.projects[0].name).toBe("Проект из v1");
     expect(preview.state.worklogs).toEqual([]);
+  });
+
+  it("принимает raw domain v2 и применяет централизованную миграцию v2 → v3", () => {
+    const repository = new LocalStorageDomainRepository({
+      storage: new MemoryStorage(),
+      now: () => fixedDate,
+    });
+    const legacy = structuredClone(createSeedState(fixedDate)) as unknown as Record<
+      string,
+      unknown
+    >;
+    legacy.schemaVersion = 2;
+    delete legacy.savedWorkItemViews;
+    delete legacy.savedViewFavorites;
+
+    const preview = repository.previewImport(JSON.stringify(legacy));
+
+    expect(preview.state.schemaVersion).toBe(3);
+    expect(preview.state.savedWorkItemViews).toEqual([]);
+    expect(preview.state.savedViewFavorites).toEqual([]);
   });
 
   it("создает seed один раз и затем загружает сохраненное состояние", () => {

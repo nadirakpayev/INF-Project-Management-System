@@ -9,16 +9,31 @@ import {
   getWorkItemTypeOrThrow,
 } from "./selectors";
 import { getWorkflowForType } from "./workflow";
+import { isSavedViewConfigurationWithinLimit } from "./saved-view-limits";
 import type {
   DomainState,
   EntityId,
   Project,
   ProjectStage,
+  SavedViewFilterField,
+  SavedViewFilterOperator,
+  SavedWorkItemView,
   User,
   WorkItem,
 } from "./types";
 import {
+  DOMAIN_SCHEMA_VERSION,
+  MAX_SAVED_VIEW_CONDITIONS,
+  MAX_SAVED_VIEW_FILTER_VALUES,
+  MAX_SAVED_VIEW_FILTER_VALUE_LENGTH,
+  MAX_SAVED_VIEW_SORT_FIELDS,
   NOTIFICATION_KINDS,
+  SAVED_VIEW_FILTER_FIELDS,
+  SAVED_VIEW_FILTER_MATCHES,
+  SAVED_VIEW_FILTER_OPERATORS,
+  SAVED_VIEW_SORT_FIELDS,
+  SAVED_VIEW_VISIBILITIES,
+  SORT_DIRECTIONS,
   USER_STATUSES,
   WORKSPACE_ROLES,
 } from "./types";
@@ -520,8 +535,240 @@ export function assertWorkItemPlacementValid(
   }
 }
 
+const SAVED_VIEW_ALLOWED_OPERATORS: Record<
+  SavedViewFilterField,
+  ReadonlySet<SavedViewFilterOperator>
+> = {
+  TYPE: new Set(["IS", "IS_NOT", "IN", "NOT_IN"]),
+  STATUS: new Set(["IS", "IS_NOT", "IN", "NOT_IN"]),
+  ASSIGNEE: new Set([
+    "IS",
+    "IS_NOT",
+    "IN",
+    "NOT_IN",
+    "IS_EMPTY",
+    "IS_NOT_EMPTY",
+  ]),
+  PRIORITY: new Set(["IS", "IS_NOT", "IN", "NOT_IN"]),
+  PLANNING_BUCKET: new Set(["IS", "IS_NOT", "IN", "NOT_IN"]),
+  PROJECT: new Set(["IS", "IS_NOT", "IN", "NOT_IN"]),
+  STAGE: new Set([
+    "IS",
+    "IS_NOT",
+    "IN",
+    "NOT_IN",
+    "IS_EMPTY",
+    "IS_NOT_EMPTY",
+  ]),
+  LABEL: new Set([
+    "IS",
+    "IS_NOT",
+    "IN",
+    "NOT_IN",
+    "CONTAINS",
+    "IS_EMPTY",
+    "IS_NOT_EMPTY",
+  ]),
+  DUE_DATE: new Set([
+    "IS",
+    "IS_NOT",
+    "IS_EMPTY",
+    "IS_NOT_EMPTY",
+    "BEFORE",
+    "AFTER",
+    "ON_OR_BEFORE",
+    "ON_OR_AFTER",
+  ]),
+};
+
+function assertSavedWorkItemViewValid(
+  state: DomainState,
+  view: SavedWorkItemView,
+): void {
+  if (!state.workspaces.some((workspace) => workspace.id === view.workspaceId)) {
+    throw new DomainError("CORRUPTED_STATE", "Рабочая область сохранённого вида не найдена.", {
+      viewId: view.id,
+    });
+  }
+  if (
+    !state.users.some((user) => user.id === view.ownerId) ||
+    !state.workspaceMembers.some(
+      (member) =>
+        member.workspaceId === view.workspaceId && member.userId === view.ownerId,
+    )
+  ) {
+    throw new DomainError("CORRUPTED_STATE", "Владелец сохранённого вида недоступен.", {
+      viewId: view.id,
+      ownerId: view.ownerId,
+    });
+  }
+  if (!view.name.trim() || view.name.length > 120) {
+    throw new DomainError("CORRUPTED_STATE", "Название сохранённого вида некорректно.", {
+      viewId: view.id,
+    });
+  }
+  if (!SAVED_VIEW_VISIBILITIES.includes(view.visibility)) {
+    throw new DomainError("CORRUPTED_STATE", "Видимость сохранённого вида некорректна.", {
+      viewId: view.id,
+    });
+  }
+  if (
+    typeof view.location !== "object" ||
+    view.location === null ||
+    Array.isArray(view.location)
+  ) {
+    throw new DomainError("CORRUPTED_STATE", "Область сохранённого вида некорректна.", {
+      viewId: view.id,
+    });
+  }
+  if (view.location.type === "PROJECT") {
+    const projectId = view.location.projectId;
+    const project = state.projects.find(
+      (candidate) => candidate.id === projectId,
+    );
+    if (!project || project.workspaceId !== view.workspaceId) {
+      throw new DomainError("CORRUPTED_STATE", "Проект сохранённого вида недоступен.", {
+        viewId: view.id,
+        projectId,
+      });
+    }
+  } else if (view.location.type !== "WORKSPACE") {
+    throw new DomainError("CORRUPTED_STATE", "Область сохранённого вида некорректна.", {
+      viewId: view.id,
+    });
+  }
+  if (
+    typeof view.query !== "object" ||
+    view.query === null ||
+    Array.isArray(view.query) ||
+    !SAVED_VIEW_FILTER_MATCHES.includes(view.query.match) ||
+    !Array.isArray(view.query.conditions) ||
+    view.query.conditions.length > MAX_SAVED_VIEW_CONDITIONS
+  ) {
+    throw new DomainError("CORRUPTED_STATE", "Фильтры сохранённого вида некорректны.", {
+      viewId: view.id,
+    });
+  }
+  for (const condition of view.query.conditions) {
+    if (
+      typeof condition !== "object" ||
+      condition === null ||
+      Array.isArray(condition) ||
+      !SAVED_VIEW_FILTER_FIELDS.includes(condition.field) ||
+      !SAVED_VIEW_FILTER_OPERATORS.includes(condition.operator)
+    ) {
+      throw new DomainError("CORRUPTED_STATE", "Условие сохранённого вида некорректно.", {
+        viewId: view.id,
+      });
+    }
+    if (!SAVED_VIEW_ALLOWED_OPERATORS[condition.field].has(condition.operator)) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Оператор неприменим к полю сохранённого вида.",
+        { viewId: view.id, field: condition.field, operator: condition.operator },
+      );
+    }
+    const valueIsValid =
+      condition.value === undefined ||
+      (typeof condition.value === "string" &&
+        condition.value.length > 0 &&
+        condition.value.length <= MAX_SAVED_VIEW_FILTER_VALUE_LENGTH) ||
+      (Array.isArray(condition.value) &&
+        condition.value.length > 0 &&
+        condition.value.length <= MAX_SAVED_VIEW_FILTER_VALUES &&
+        condition.value.every(
+          (value) =>
+            typeof value === "string" &&
+            value.length > 0 &&
+            value.length <= MAX_SAVED_VIEW_FILTER_VALUE_LENGTH,
+        ));
+    if (!valueIsValid) {
+      throw new DomainError("CORRUPTED_STATE", "Значение фильтра сохранённого вида некорректно.", {
+        viewId: view.id,
+      });
+    }
+    const expectsNoValue =
+      condition.operator === "IS_EMPTY" || condition.operator === "IS_NOT_EMPTY";
+    if (expectsNoValue !== (condition.value === undefined)) {
+      throw new DomainError("CORRUPTED_STATE", "Оператор фильтра получил некорректное значение.", {
+        viewId: view.id,
+        operator: condition.operator,
+      });
+    }
+    if (
+      (condition.operator === "IN" || condition.operator === "NOT_IN") !==
+      Array.isArray(condition.value)
+    ) {
+      throw new DomainError("CORRUPTED_STATE", "Оператор списка требует массив значений.", {
+        viewId: view.id,
+        operator: condition.operator,
+      });
+    }
+    const values = Array.isArray(condition.value)
+      ? condition.value
+      : condition.value === undefined
+        ? []
+        : [condition.value];
+    if (
+      values.some(
+        (value) =>
+          value !== value.trim() ||
+          ((value === "CURRENT_USER" || value === "UNASSIGNED") &&
+            condition.field !== "ASSIGNEE") ||
+          (condition.field === "PRIORITY" &&
+            !["NO_PRIORITY", "LOW", "MEDIUM", "HIGH", "URGENT"].includes(value)) ||
+          (condition.field === "PLANNING_BUCKET" &&
+            !["BACKLOG", "ACTIVE"].includes(value)) ||
+          (condition.field === "DUE_DATE" &&
+            !/^(\d{4})-(\d{2})-(\d{2})$/.test(value))
+      ) ||
+      new Set(values).size !== values.length
+    ) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Значение фильтра не соответствует выбранному полю.",
+        { viewId: view.id, field: condition.field },
+      );
+    }
+    if (condition.field === "DUE_DATE" && values[0]) {
+      assertIsoDate(values[0], "Срок сохранённого вида");
+    }
+  }
+  if (
+    !Array.isArray(view.sort) ||
+    view.sort.length > MAX_SAVED_VIEW_SORT_FIELDS
+  ) {
+    throw new DomainError("CORRUPTED_STATE", "Сортировка сохранённого вида некорректна.", {
+      viewId: view.id,
+    });
+  }
+  if (!isSavedViewConfigurationWithinLimit(view.query, view.sort)) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Конфигурация сохранённого вида превышает допустимый размер.",
+      { viewId: view.id },
+    );
+  }
+  const sortFields = new Set<string>();
+  for (const sort of view.sort) {
+    if (
+      typeof sort !== "object" ||
+      sort === null ||
+      Array.isArray(sort) ||
+      !SAVED_VIEW_SORT_FIELDS.includes(sort.field) ||
+      !SORT_DIRECTIONS.includes(sort.direction) ||
+      sortFields.has(sort.field)
+    ) {
+      throw new DomainError("CORRUPTED_STATE", "Сортировка сохранённого вида некорректна.", {
+        viewId: view.id,
+      });
+    }
+    sortFields.add(sort.field);
+  }
+}
+
 export function assertDomainStateIntegrity(state: DomainState): void {
-  if (state.schemaVersion !== 2) {
+  if (state.schemaVersion !== DOMAIN_SCHEMA_VERSION) {
     throw new DomainError(
       "CORRUPTED_STATE",
       "Версия локальных данных не поддерживается.",
@@ -554,6 +801,12 @@ export function assertDomainStateIntegrity(state: DomainState): void {
     throw new DomainError(
       "CORRUPTED_STATE",
       "Коллекция уведомлений имеет некорректный формат.",
+    );
+  }
+  if (!Array.isArray(state.savedWorkItemViews) || !Array.isArray(state.savedViewFavorites)) {
+    throw new DomainError(
+      "CORRUPTED_STATE",
+      "Коллекции сохранённых видов имеют некорректный формат.",
     );
   }
   const notifications = state.notifications ?? [];
@@ -596,6 +849,14 @@ export function assertDomainStateIntegrity(state: DomainState): void {
       ids: state.activityEvents.map((item) => item.id),
     },
     { name: "notifications", ids: notifications.map((item) => item.id) },
+    {
+      name: "savedWorkItemViews",
+      ids: state.savedWorkItemViews.map((item) => item.id),
+    },
+    {
+      name: "savedViewFavorites",
+      ids: state.savedViewFavorites.map((item) => item.id),
+    },
   ];
   for (const collection of collections) {
     if (new Set(collection.ids).size !== collection.ids.length) {
@@ -663,6 +924,43 @@ export function assertDomainStateIntegrity(state: DomainState): void {
         { workspaceId: workspace.id },
       );
     }
+  }
+
+  for (const view of state.savedWorkItemViews) {
+    assertSavedWorkItemViewValid(state, view);
+  }
+  const favoriteKeys = new Set<string>();
+  for (const favorite of state.savedViewFavorites) {
+    const view = state.savedWorkItemViews.find(
+      (candidate) => candidate.id === favorite.viewId,
+    );
+    const user = state.users.find((candidate) => candidate.id === favorite.userId);
+    if (
+      !view ||
+      !user ||
+      favorite.workspaceId !== view.workspaceId ||
+      !state.workspaceMembers.some(
+        (member) =>
+          member.workspaceId === favorite.workspaceId &&
+          member.userId === favorite.userId,
+      ) ||
+      (view.visibility === "PERSONAL" && view.ownerId !== favorite.userId)
+    ) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Избранный сохранённый вид недоступен пользователю.",
+        { favoriteId: favorite.id },
+      );
+    }
+    const favoriteKey = `${favorite.viewId}:${favorite.userId}`;
+    if (favoriteKeys.has(favoriteKey)) {
+      throw new DomainError(
+        "CORRUPTED_STATE",
+        "Сохранённый вид не может быть добавлен в избранное дважды.",
+        { viewId: favorite.viewId, userId: favorite.userId },
+      );
+    }
+    favoriteKeys.add(favoriteKey);
   }
 
   for (const team of state.teams) {

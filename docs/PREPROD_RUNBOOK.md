@@ -52,10 +52,10 @@ exit
 После публикации точного тега релиза:
 
 ```bash
-git clone --branch v0.11.1-preprod.1 --single-branch \
+git clone --branch v0.12.0-preprod.1 --single-branch \
   https://github.com/nadirakpayev/INF-Project-Management-System.git \
   /tmp/inf-project-release
-/tmp/inf-project-release/scripts/preprod/deploy.sh v0.11.1-preprod.1
+/tmp/inf-project-release/scripts/preprod/deploy.sh v0.12.0-preprod.1
 sudo /opt/inf-project/current/scripts/preprod/install-service.sh
 ```
 
@@ -64,11 +64,14 @@ Deploy:
 1. разрешает тег или SHA в точный commit;
 2. создаёт отдельный Git worktree в `/opt/inf-project/releases/<sha>`;
 3. собирает immutable web/API images;
-4. ждёт healthy PostgreSQL и API;
-5. включает host Nginx-конфигурацию;
-6. выполняет smoke tests с ограниченными повторами на время переключения Nginx workers;
-7. при любой ошибке после переключения восстанавливает предыдущие контейнеры и Nginx, а при первом неуспешном deploy останавливает новые контейнеры без удаления volume;
-8. только после успешной проверки обновляет `current-sha`, `previous-sha` и ссылку `current` отдельными атомарными заменами, затем очищает устаревшие release-артефакты. `current-sha` остаётся главным источником истины.
+4. перед запуском candidate кратко останавливает текущие API/web, проверяет место и снимает защищённый logical snapshot текущей PostgreSQL через healthy `db` container;
+5. проверяет checksum и читаемость custom-format snapshot, затем ждёт healthy PostgreSQL и candidate API;
+6. включает host Nginx-конфигурацию и выполняет smoke tests с ограниченными повторами на время переключения Nginx workers;
+7. при любой ошибке candidate сначала останавливает его API/web, атомарно восстанавливает PostgreSQL snapshot через `pg_restore --single-transaction`, и только после этого запускает предыдущий release и возвращает Nginx;
+8. если restore не прошёл, оставляет API/web остановленными и сохраняет snapshot с правами `0600` для диагностики вместо запуска несовместимого приложения;
+9. только после успешной проверки обновляет `current-sha`, `previous-sha` и ссылку `current` отдельными атомарными заменами, удаляет transaction snapshot и затем очищает устаревшие release-артефакты. `current-sha` остаётся главным источником истины.
+
+Snapshot снимается после остановки writers, поэтому успешный автоматический rollback возвращает данные ровно к состоянию в точке переключения. До dump deploy требует свободное место не меньше удвоенного размера базы плюс 512 MB; пороги можно ужесточить через `RELEASE_SNAPSHOT_SIZE_FACTOR` и `RELEASE_SNAPSHOT_MIN_FREE_MB`. Файлы создаются только в `/opt/inf-project/shared/deploy-transaction.*` с каталогом `0700` и файлами `0600`, не попадают в логи и удаляются после подтверждения release или успешного rollback.
 
 Installer транзакционно создаёт стабильные root-owned команды в `/usr/local/sbin`, устанавливает `inf-project-preprod.service`, проверяет unit через `systemd-analyze verify` и включает его в `multi-user.target`. При ошибке прежний control plane восстанавливается. Unit не собирает и не загружает образы: после reboot он запускает только images точного подтверждённого `current-sha` и завершает старт только после Compose health checks и smoke test.
 
@@ -90,11 +93,11 @@ Deploy и lifecycle-команды используют один lock. Если 
 
 1. Реализация и тесты выполняются в DEV.
 2. Проходит `pnpm audit --prod && pnpm typecheck && pnpm lint && pnpm test && pnpm build`.
-3. Изменения проходят review и фиксируются tag вида `v0.11.1-preprod.1`.
+3. Изменения проходят review и фиксируются tag вида `v0.12.0-preprod.1`.
 4. На VM запускается:
 
 ```bash
-/usr/local/sbin/inf-project-preprod-deploy v0.11.1-preprod.1
+/usr/local/sbin/inf-project-preprod-deploy v0.12.0-preprod.1
 ```
 
 Stable launcher разрешает exact tag/SHA и, если candidate содержит новую совместимую deploy-реализацию, передаёт управление ей до изменения runtime. Поэтому infrastructure scripts могут обновляться следующими тегами, а rollback на старый application release остаётся управляемым. Никогда не разворачивайте «последний commit ветки» без фиксации SHA/tag.
@@ -130,6 +133,10 @@ df -h /
 4. запустить таймер, обновить страницу и остановить таймер;
 5. выполнить `sudo systemctl restart inf-project-preprod` и проверить сохранность данных;
 6. убедиться, что импорт и сброс заблокированы.
+7. в списке или backlog собрать фильтр из нескольких условий, переключить «все/любое», задать сортировку и открыть получившийся URL в новой вкладке;
+8. сохранить личное и общее представления, проверить избранное и доступность общего представления из второго демо-профиля;
+9. выбрать несколько задач и одним действием изменить статус, исполнителя, приоритет, планирование или этап; при недопустимом изменении убедиться, что не изменилась ни одна задача;
+10. после первого старта 0.12.0 убедиться, что `/api/state` сообщает `schemaVersion: 3`, существующие данные сохранены, а revision увеличилась ровно на один относительно состояния до миграции.
 
 ## Диагностика
 
@@ -153,7 +160,11 @@ sudo journalctl -u inf-project-preprod --since today --no-pager
 /usr/local/sbin/inf-project-preprod-rollback
 ```
 
-Откат меняет web/API images и сохраняет PostgreSQL volume. Он допустим только между версиями с совместимой схемой. Для первого инфраструктурного релиза предыдущей серверной версии нет.
+Откат меняет web/API images и сохраняет PostgreSQL volume. Он допустим только между версиями с совместимой схемой.
+
+0.12.0 при первом старте транзакционно мигрирует основную JSON-строку из schema v2 в v3 под блокировкой и увеличивает revision ровно на один. Пока deploy ещё не подтверждён, его одноразовый pre-cutover snapshot позволяет автоматически вернуть всю PostgreSQL database к schema v2 даже если миграция candidate уже успела сделать commit; предыдущий API запускается только после успешного restore.
+
+После успешного deploy transaction snapshot удаляется. Поэтому последующий ручной откат подтверждённого 0.12.0 на 0.11.1 **запрещён**: API 0.11.1 не поддерживает schema v3, а команда rollback намеренно не выполняет долговременный downgrade данных. В этом случае выпускайте исправленный 0.12.x с поддержкой schema v3 либо используйте отдельно утверждённую постоянную резервную копию.
 
 ## Запрещённые операции
 
@@ -165,7 +176,7 @@ docker volume rm inf-project-preprod-postgres
 docker system prune --volumes
 ```
 
-Named volume — это постоянное хранилище, но не backup. Пока backup/restore остаётся в backlog, данные PREPROD считаются пилотными.
+Named volume — это постоянное хранилище, но не backup. Одноразовый snapshot deploy-транзакции защищает только неуспешное переключение release и не меняет политику постоянного резервного копирования/проверки восстановления: пока она остаётся в backlog, данные PREPROD считаются пилотными.
 
 ## Сетевая граница
 

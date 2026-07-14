@@ -8,7 +8,7 @@ import { useRef, useState, type ChangeEvent } from "react";
 import { Button } from "../../components/ui/Button";
 import { Modal } from "../../components/ui/Modal";
 import type { ActionResult } from "../../domain/action-result";
-import type { DomainState } from "../../domain/types";
+import { DOMAIN_SCHEMA_VERSION, type DomainState } from "../../domain/types";
 import type {
   DomainImportPreview,
   RepositoryRecoveryInfo,
@@ -224,8 +224,9 @@ export function DataManagementDialog({
             </div>
           ) : (
             <p className="data-management__hint">
-              Экспорт использует schema v2. При импорте валидные schema v1 и ранний raw state
-              безопасно мигрируют без потери существующих данных.
+              Экспорт использует schema v{DOMAIN_SCHEMA_VERSION}. При импорте валидные
+              schema v1, v2 и ранний raw state безопасно мигрируют без потери
+              существующих данных.
             </p>
           )}
         </section>

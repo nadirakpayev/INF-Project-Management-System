@@ -14,9 +14,12 @@ import {
 } from "react";
 import type { CSSProperties } from "react";
 
+import { Avatar } from "../components/ui/Avatar";
 import { IconButton } from "../components/ui/IconButton";
+import type { VisualSelectOption } from "../components/ui/VisualSelect";
 import { SEED_IDS } from "../data/seed";
 import type {
+  BulkUpdateWorkItemsInput,
   CreateProjectInput,
   DomainCommand,
   MoveWorkItemInput,
@@ -24,6 +27,7 @@ import type {
   UpdateWorkItemInput,
 } from "../domain/commands";
 import { can, getWorkspaceRole } from "../domain/permissions";
+import { isSavedViewConfigurationWithinLimit } from "../domain/saved-view-limits";
 import {
   getEffectiveStageId,
   getActivityWorkItemId,
@@ -37,6 +41,9 @@ import {
 } from "../domain/selectors";
 import type {
   EntityId,
+  PlanningBucket,
+  SavedWorkItemViewQuery,
+  SavedWorkItemViewSort,
   WorkItem,
   WorkspaceRole,
 } from "../domain/types";
@@ -67,6 +74,8 @@ import { DataManagementDialog } from "../features/settings/DataManagementDialog"
 import { SettingsView } from "../features/settings/SettingsView";
 import type { UserDialogValues } from "../features/settings/UserDialog";
 import { BacklogView } from "../features/work-items/BacklogView";
+import { BulkActionBar } from "../features/work-items/BulkActionBar";
+import { BulkEditDialog } from "../features/work-items/BulkEditDialog";
 import {
   BoardView,
   type BoardMoveDestination,
@@ -75,6 +84,10 @@ import {
 import {
   FilterToolbar,
 } from "../features/work-items/FilterToolbar";
+import {
+  FilterBuilder,
+  type FilterFieldDefinition,
+} from "../features/work-items/FilterBuilder";
 import {
   EMPTY_FILTERS,
   type WorkItemFilters,
@@ -85,8 +98,31 @@ import {
   QuickCreateDialog,
   type QuickCreateInput,
 } from "../features/work-items/QuickCreateDialog";
+import {
+  SavedViewDialog,
+  type SavedViewDialogMode,
+  type SavedViewDialogValue,
+} from "../features/work-items/SavedViewDialog";
+import { SavedViewsBar } from "../features/work-items/SavedViewsBar";
+import { ViewSortControl } from "../features/work-items/ViewSortControl";
 import type { WorkItemUpdateInput } from "../features/work-items/WorkItemDetails";
 import { WorkItemList } from "../features/work-items/WorkItemList";
+import {
+  applyWorkItemQuery,
+  CURRENT_USER_FILTER_VALUE,
+  EMPTY_WORK_ITEM_QUERY,
+  getApplicableWorkItemQuery,
+  hasAddressedWorkItemViewSearch,
+  normalizeWorkItemQuery,
+  normalizeWorkItemSort,
+  parseWorkItemQuery,
+  serializeWorkItemQuery,
+  UNASSIGNED_FILTER_VALUE,
+} from "../features/work-items/work-item-query";
+import {
+  getPriorityOptions,
+  getWorkItemTypeOptions,
+} from "../features/work-items/work-item-options";
 import {
   buildWorkItemView,
   buildWorkItemViews,
@@ -128,6 +164,11 @@ type StageDialogState =
   | { mode: "CREATE" }
   | { mode: "EDIT"; stageId: EntityId };
 
+interface SavedViewDialogState {
+  mode: SavedViewDialogMode;
+  sourceViewId?: EntityId;
+}
+
 interface CreateDialogState {
   destination?: BoardMoveDestination;
   parentId?: EntityId;
@@ -139,6 +180,17 @@ const initialBrowserRoute: AppRoute =
   typeof window === "undefined"
     ? { section: initialPreferences.section }
     : parseAppRoute(window.location.pathname, window.location.search);
+const initialWorkItemView =
+  typeof window === "undefined"
+    ? { query: EMPTY_WORK_ITEM_QUERY, sort: [] as SavedWorkItemViewSort[] }
+    : parseWorkItemQuery(window.location.search);
+const initialSavedViewId =
+  typeof window === "undefined"
+    ? undefined
+    : new URLSearchParams(window.location.search).get("viewId") ?? undefined;
+const initialHasAddressedWorkItemView =
+  typeof window !== "undefined" &&
+  hasAddressedWorkItemViewSearch(window.location.search);
 
 function getCurrentBrowserPath(): string {
   return typeof window === "undefined"
@@ -311,7 +363,33 @@ export function App() {
   const [taskPanelWidth, setTaskPanelWidth] = useState(
     initialPreferences.taskPanelWidth,
   );
-  const [filters, setFilters] = useState<WorkItemFilters>(initialPreferences.filters);
+  const [filters, setFilters] = useState<WorkItemFilters>(() =>
+    initialHasAddressedWorkItemView
+      ? { ...EMPTY_FILTERS }
+      : initialPreferences.filters,
+  );
+  const [workItemQuery, setWorkItemQuery] = useState<SavedWorkItemViewQuery>(
+    initialWorkItemView.query,
+  );
+  const [workItemQueryDraft, setWorkItemQueryDraft] =
+    useState<SavedWorkItemViewQuery>(initialWorkItemView.query);
+  const [workItemSort, setWorkItemSort] = useState<SavedWorkItemViewSort[]>(
+    initialWorkItemView.sort,
+  );
+  const [activeSavedViewId, setActiveSavedViewId] = useState<EntityId | undefined>(
+    initialSavedViewId,
+  );
+  const [viewFiltersOpen, setViewFiltersOpen] = useState(
+    initialWorkItemView.query.conditions.length > 0 ||
+      initialWorkItemView.sort.length > 0,
+  );
+  const [savedViewDialog, setSavedViewDialog] =
+    useState<SavedViewDialogState>();
+  const [selectedWorkItemIds, setSelectedWorkItemIds] = useState<Set<EntityId>>(
+    () => new Set(),
+  );
+  const [bulkDraft, setBulkDraft] = useState<BulkUpdateWorkItemsInput>({});
+  const [bulkDialogOpen, setBulkDialogOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [createDialog, setCreateDialog] = useState<CreateDialogState>();
   const [projectDialog, setProjectDialog] = useState<ProjectDialogState>();
@@ -331,7 +409,10 @@ export function App() {
   const taskPanelAvailable = useTaskPanelAvailability();
 
   const updateBrowserPath = useCallback(
-    (path: string, options?: { replace?: boolean }) => {
+    (
+      path: string,
+      options?: { replace?: boolean; preserveWorkItemQueryDraft?: boolean },
+    ) => {
       if (typeof window === "undefined") return;
       const currentPath = getCurrentBrowserPath();
       if (currentPath !== path) {
@@ -342,7 +423,31 @@ export function App() {
         }
       }
       lastAcceptedBrowserPathRef.current = path;
-      setBrowserRoute(parseAppRoute(window.location.pathname, window.location.search));
+      const nextRoute = parseAppRoute(
+        window.location.pathname,
+        window.location.search,
+      );
+      const nextWorkItemView = parseWorkItemQuery(nextRoute.search ?? "");
+      if (hasAddressedWorkItemViewSearch(nextRoute.search ?? "")) {
+        setFilters({ ...EMPTY_FILTERS });
+        setSelectedStageId("ALL");
+        setSearch("");
+      }
+      setBrowserRoute(nextRoute);
+      setWorkItemQuery(nextWorkItemView.query);
+      if (!options?.preserveWorkItemQueryDraft) {
+        setWorkItemQueryDraft(nextWorkItemView.query);
+      }
+      setWorkItemSort(nextWorkItemView.sort);
+      setActiveSavedViewId(
+        new URLSearchParams(nextRoute.search ?? "").get("viewId") ?? undefined,
+      );
+      if (
+        nextWorkItemView.query.conditions.length > 0 ||
+        nextWorkItemView.sort.length > 0
+      ) {
+        setViewFiltersOpen(true);
+      }
     },
     [],
   );
@@ -377,12 +482,15 @@ export function App() {
         return;
       }
       lastAcceptedBrowserPathRef.current = nextPath;
-      setBrowserRoute(parseAppRoute(window.location.pathname, window.location.search));
+      setSelectedWorkItemIds(new Set());
+      setBulkDraft({});
+      setBulkDialogOpen(false);
+      updateBrowserPath(nextPath, { replace: true });
     }
 
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
-  }, [selectedTaskDirty]);
+  }, [selectedTaskDirty, updateBrowserPath]);
 
   useEffect(() => {
     if (!selectedTaskDirty) return;
@@ -457,12 +565,18 @@ export function App() {
     if (selectedStageId === "ALL") return true;
     return getEffectiveStageId(state, view.item) === selectedStageId;
   });
-  const filteredProjectViews = filterViews(
+  const quickFilteredProjectViews = filterViews(
     stageFilteredViews,
     filters,
     currentUser.id,
     deferredSearch,
     (item) => isOverdue(state, item, today),
+  );
+  const filteredProjectViews = applyWorkItemQuery(
+    quickFilteredProjectViews,
+    workItemQuery,
+    { currentUserId: currentUser.id, today },
+    workItemSort,
   );
 
   const backlogViews = filteredProjectViews.filter(
@@ -472,17 +586,23 @@ export function App() {
     (view) => view.item.planningBucket === "ACTIVE",
   );
 
-  const allTaskViews = filterViews(
-    buildWorkItemViews(
-      state,
-      state.workItems.filter(
-        (item) => !item.archivedAt && activeProjectIds.has(item.projectId),
+  const quickFilteredAllTaskViews = filterViews(
+      buildWorkItemViews(
+        state,
+        state.workItems.filter(
+          (item) => !item.archivedAt && activeProjectIds.has(item.projectId),
+        ),
       ),
-    ),
-    filters,
-    currentUser.id,
-    deferredSearch,
-    (item) => isOverdue(state, item, today),
+      filters,
+      currentUser.id,
+      deferredSearch,
+      (item) => isOverdue(state, item, today),
+    );
+  const allTaskViews = applyWorkItemQuery(
+    quickFilteredAllTaskViews,
+    workItemQuery,
+    { currentUserId: currentUser.id, today },
+    workItemSort,
   );
   const myWorkViews = allTaskViews.filter(
     (view) => view.item.assigneeId === currentUser.id,
@@ -542,6 +662,228 @@ export function App() {
   const availableTransitions =
     selectedItem && canTransition && selectedItemIsMutable
       ? getAvailableTransitionsForItem(state, selectedItem, currentUser.id)
+      : [];
+
+  const currentSavedViewLocation =
+    section === "PROJECT"
+      ? ({ type: "PROJECT", projectId: selectedProject.id } as const)
+      : ({ type: "WORKSPACE" } as const);
+  const availableSavedViews = state.savedWorkItemViews.filter((view) => {
+    if (view.workspaceId !== workspaceId) return false;
+    if (view.visibility === "PERSONAL" && view.ownerId !== currentUser.id) {
+      return false;
+    }
+    if (view.location.type !== currentSavedViewLocation.type) return false;
+    return (
+      view.location.type === "WORKSPACE" ||
+      (currentSavedViewLocation.type === "PROJECT" &&
+        view.location.projectId === currentSavedViewLocation.projectId)
+    );
+  });
+  const activeSavedView = availableSavedViews.find(
+    (view) => view.id === activeSavedViewId,
+  );
+  const favoriteViewIds = new Set(
+    state.savedViewFavorites
+      .filter((favorite) => favorite.userId === currentUser.id)
+      .map((favorite) => favorite.viewId),
+  );
+  const currentViewSignature = serializeWorkItemQuery(
+    normalizeWorkItemQuery(workItemQuery),
+    normalizeWorkItemSort(workItemSort),
+  ).toString();
+  const activeViewSignature = activeSavedView
+    ? serializeWorkItemQuery(activeSavedView.query, activeSavedView.sort).toString()
+    : "";
+  const isCurrentViewDirty = activeSavedView
+    ? currentViewSignature !== activeViewSignature
+    : workItemQuery.conditions.length > 0 || workItemSort.length > 0;
+
+  const typeFilterOptions = getWorkItemTypeOptions(state.workItemTypes);
+  const statusFilterOptions: VisualSelectOption<string>[] = state.workflowStatuses
+    .toSorted((left, right) => left.order - right.order)
+    .map((status) => ({
+      icon: (
+        <span
+          className="select-status-dot"
+          style={{ backgroundColor: status.color }}
+        />
+      ),
+      label: status.name,
+      value: status.id,
+    }));
+  const assigneeFilterOptions: VisualSelectOption<string>[] = [
+    {
+      label: "Текущий пользователь",
+      value: CURRENT_USER_FILTER_VALUE,
+    },
+    { label: "Не назначено", value: UNASSIGNED_FILTER_VALUE },
+    ...activeUserOptions.map(({ user }) => ({
+      icon: <Avatar name={user.displayName} size="sm" />,
+      keywords: [user.email],
+      label: user.displayName,
+      value: user.id,
+    })),
+  ];
+  const priorityFilterOptions = getPriorityOptions();
+  const projectFilterOptions: VisualSelectOption<string>[] = activeProjects.map(
+    (project) => ({
+      description: project.key,
+      label: project.name,
+      value: project.id,
+    }),
+  );
+  const stagesForFilters =
+    currentSavedViewLocation.type === "PROJECT" ? projectStages : state.stages;
+  const stageFilterOptions: VisualSelectOption<string>[] = stagesForFilters.map(
+    (stage) => ({
+      description:
+        currentSavedViewLocation.type === "WORKSPACE"
+          ? state.projects.find((project) => project.id === stage.projectId)?.name
+          : undefined,
+      label: stage.title,
+      value: stage.id,
+    }),
+  );
+  const filterFieldDefinitions: FilterFieldDefinition[] = [
+    {
+      field: "TYPE",
+      label: "Тип задачи",
+      operators: ["IS", "IS_NOT", "IN", "NOT_IN"],
+      options: typeFilterOptions,
+      valueKind: "SELECT",
+    },
+    {
+      field: "STATUS",
+      label: "Статус",
+      operators: ["IS", "IS_NOT", "IN", "NOT_IN"],
+      options: statusFilterOptions,
+      valueKind: "SELECT",
+    },
+    {
+      field: "ASSIGNEE",
+      label: "Исполнитель",
+      operators: ["IS", "IS_NOT", "IN", "NOT_IN", "IS_EMPTY", "IS_NOT_EMPTY"],
+      options: assigneeFilterOptions,
+      searchable: true,
+      valueKind: "SELECT",
+    },
+    {
+      field: "PRIORITY",
+      label: "Приоритет",
+      operators: ["IS", "IS_NOT", "IN", "NOT_IN"],
+      options: priorityFilterOptions,
+      valueKind: "SELECT",
+    },
+    {
+      field: "PLANNING_BUCKET",
+      label: "Планирование",
+      operators: ["IS", "IS_NOT", "IN", "NOT_IN"],
+      options: [
+        { label: "Backlog", value: "BACKLOG" },
+        { label: "Активная работа", value: "ACTIVE" },
+      ],
+      valueKind: "SELECT",
+    },
+    {
+      field: "PROJECT",
+      label: "Проект",
+      operators: ["IS", "IS_NOT", "IN", "NOT_IN"],
+      options: projectFilterOptions,
+      searchable: true,
+      valueKind: "SELECT",
+    },
+    {
+      field: "STAGE",
+      label: "Этап",
+      operators: ["IS", "IS_NOT", "IN", "NOT_IN", "IS_EMPTY", "IS_NOT_EMPTY"],
+      options: stageFilterOptions,
+      searchable: stageFilterOptions.length > 6,
+      valueKind: "SELECT",
+    },
+    {
+      field: "LABEL",
+      label: "Метка",
+      operators: ["IS", "IS_NOT", "CONTAINS", "IS_EMPTY", "IS_NOT_EMPTY"],
+      placeholder: "Например, frontend",
+      valueKind: "TEXT",
+    },
+    {
+      field: "DUE_DATE",
+      label: "Срок",
+      operators: [
+        "IS",
+        "IS_NOT",
+        "BEFORE",
+        "AFTER",
+        "ON_OR_BEFORE",
+        "ON_OR_AFTER",
+        "IS_EMPTY",
+        "IS_NOT_EMPTY",
+      ],
+      valueKind: "DATE",
+    },
+  ];
+
+  const selectableViews =
+    section === "PROJECT" && projectTab === "BACKLOG"
+      ? backlogViews
+      : section === "PROJECT" && projectTab === "LIST"
+        ? filteredProjectViews
+        : section === "ALL_TASKS"
+          ? allTaskViews
+          : [];
+  const selectedBulkViews = selectableViews.filter((view) =>
+    selectedWorkItemIds.has(view.item.id),
+  );
+  const selectedBulkProjectIds = new Set(
+    selectedBulkViews.map((view) => view.item.projectId),
+  );
+  const bulkStatusOptions: VisualSelectOption<string>[] = statusFilterOptions.map(
+    (option) => ({
+      ...option,
+      disabled:
+        selectedBulkViews.length > 0 &&
+        !selectedBulkViews.every(
+          (view) =>
+            view.item.statusId === option.value ||
+            getAvailableTransitionsForItem(state, view.item, currentUser.id).some(
+              (transition) => transition.toStatusId === option.value,
+            ),
+        ),
+      description:
+        selectedBulkViews.length > 0 &&
+        !selectedBulkViews.every(
+          (view) =>
+            view.item.statusId === option.value ||
+            getAvailableTransitionsForItem(state, view.item, currentUser.id).some(
+              (transition) => transition.toStatusId === option.value,
+            ),
+        )
+          ? "Недоступно хотя бы для одной выбранной задачи"
+          : undefined,
+    }),
+  );
+  const bulkAssigneeOptions: VisualSelectOption<string>[] = activeUserOptions.map(
+    ({ user }) => ({
+      icon: <Avatar name={user.displayName} size="sm" />,
+      keywords: [user.email],
+      label: user.displayName,
+      value: user.id,
+    }),
+  );
+  const bulkPriorityOptions = getPriorityOptions();
+  const bulkPlanningOptions: VisualSelectOption<PlanningBucket>[] = [
+    { label: "Backlog", value: "BACKLOG" },
+    { label: "Активная работа", value: "ACTIVE" },
+  ];
+  const bulkStageOptions: VisualSelectOption<string>[] =
+    selectedBulkProjectIds.size === 1
+      ? state.stages
+          .filter(
+            (stage) => stage.projectId === [...selectedBulkProjectIds][0],
+          )
+          .map((stage) => ({ label: stage.title, value: stage.id }))
       : [];
 
   const visibleProjects = state.projects.filter((project) => {
@@ -652,7 +994,9 @@ export function App() {
         setSelectedStageId("ALL");
         setProjectTab(nextTab);
         setSection("PROJECT");
-        const canonicalPath = projectRoutePath(project.key, nextTab);
+        const canonicalPath = `${projectRoutePath(project.key, nextTab)}${
+          browserRoute.search ?? ""
+        }`;
         if (getCurrentBrowserPath() !== canonicalPath) {
           updateBrowserPath(canonicalPath, { replace: true });
         }
@@ -665,7 +1009,9 @@ export function App() {
       setSelectedTaskDirty(false);
       setSelectedStageId("ALL");
       setSection(nextSection);
-      const canonicalPath = sectionRoutePath(nextSection);
+      const canonicalPath = `${sectionRoutePath(nextSection)}${
+        browserRoute.search ?? ""
+      }`;
       if (getCurrentBrowserPath() !== canonicalPath) {
         updateBrowserPath(canonicalPath, { replace: true });
       }
@@ -763,6 +1109,308 @@ export function App() {
     return () => window.clearTimeout(timeout);
   }, [dismissNotice, notice]);
 
+  function workItemViewSearch(
+    query: SavedWorkItemViewQuery,
+    sort: readonly SavedWorkItemViewSort[],
+    viewId?: EntityId,
+  ): string {
+    const params = serializeWorkItemQuery(query, sort);
+    if (viewId) params.set("viewId", viewId);
+    const serialized = params.toString();
+    return serialized ? `?${serialized}` : "";
+  }
+
+  function setCurrentWorkItemView(
+    query: SavedWorkItemViewQuery,
+    sort: SavedWorkItemViewSort[],
+    viewId?: EntityId,
+    options?: { preserveQueryDraft?: boolean },
+  ) {
+    const normalizedQuery = normalizeWorkItemQuery(query);
+    const normalizedSort = normalizeWorkItemSort(sort);
+    setWorkItemQuery(normalizedQuery);
+    if (!options?.preserveQueryDraft) {
+      setWorkItemQueryDraft(normalizedQuery);
+    }
+    setWorkItemSort(normalizedSort);
+    setActiveSavedViewId(viewId);
+    setSelectedWorkItemIds(new Set());
+    setBulkDraft({});
+    setBulkDialogOpen(false);
+    updateBrowserPath(
+      `${window.location.pathname}${workItemViewSearch(
+        normalizedQuery,
+        normalizedSort,
+        viewId,
+      )}`,
+      {
+        replace: true,
+        preserveWorkItemQueryDraft: options?.preserveQueryDraft,
+      },
+    );
+  }
+
+  function handleWorkItemQueryChange(query: SavedWorkItemViewQuery) {
+    const applicableQuery = getApplicableWorkItemQuery(query);
+    if (!isSavedViewConfigurationWithinLimit(applicableQuery, workItemSort)) {
+      showNotice(
+        "Представление слишком большое для надёжной ссылки. Уменьшите число условий или значений.",
+        "warning",
+      );
+      return;
+    }
+    setViewFiltersOpen(true);
+    setFilters({ ...EMPTY_FILTERS });
+    setSelectedStageId("ALL");
+    setSearch("");
+    setWorkItemQueryDraft(query);
+    setCurrentWorkItemView(
+      applicableQuery,
+      workItemSort,
+      activeSavedViewId,
+      { preserveQueryDraft: true },
+    );
+  }
+
+  function handleWorkItemSortChange(sort: SavedWorkItemViewSort[]) {
+    if (!isSavedViewConfigurationWithinLimit(workItemQuery, sort)) {
+      showNotice(
+        "Представление слишком большое для надёжной ссылки. Уменьшите число условий или значений.",
+        "warning",
+      );
+      return;
+    }
+    setFilters({ ...EMPTY_FILTERS });
+    setSelectedStageId("ALL");
+    setSearch("");
+    setCurrentWorkItemView(workItemQuery, sort, activeSavedViewId, {
+      preserveQueryDraft: true,
+    });
+  }
+
+  function clearBulkSelection() {
+    setSelectedWorkItemIds(new Set());
+    setBulkDraft({});
+    setBulkDialogOpen(false);
+  }
+
+  function exitAddressedWorkItemView() {
+    if (
+      activeSavedViewId ||
+      workItemQuery.conditions.length > 0 ||
+      workItemSort.length > 0
+    ) {
+      setCurrentWorkItemView({ ...EMPTY_WORK_ITEM_QUERY, conditions: [] }, []);
+    }
+  }
+
+  function handleQuickFiltersChange(nextFilters: WorkItemFilters) {
+    clearBulkSelection();
+    if (
+      Object.entries(nextFilters).some(
+        ([key, value]) => value !== EMPTY_FILTERS[key as keyof WorkItemFilters],
+      )
+    ) {
+      exitAddressedWorkItemView();
+    }
+    setFilters(nextFilters);
+  }
+
+  function handleStageFilterChange(stageId: EntityId | "ALL") {
+    clearBulkSelection();
+    if (stageId !== "ALL") {
+      exitAddressedWorkItemView();
+    }
+    setSelectedStageId(stageId);
+  }
+
+  function handleSelectSavedView(viewId: EntityId | undefined) {
+    setFilters({ ...EMPTY_FILTERS });
+    setSelectedStageId("ALL");
+    setSearch("");
+    if (!viewId) {
+      setCurrentWorkItemView({ ...EMPTY_WORK_ITEM_QUERY, conditions: [] }, []);
+      return;
+    }
+    const view = availableSavedViews.find((candidate) => candidate.id === viewId);
+    if (!view) {
+      showNotice("Представление больше недоступно.", "warning");
+      return;
+    }
+    setViewFiltersOpen(view.query.conditions.length > 0 || view.sort.length > 0);
+    setCurrentWorkItemView(view.query, view.sort, view.id);
+  }
+
+  function openSavedViewDialog() {
+    setSavedViewDialog({
+      mode: activeSavedView ? "COPY" : "CREATE",
+      sourceViewId: activeSavedView?.id,
+    });
+  }
+
+  async function handleSavedViewSubmit(
+    value: SavedViewDialogValue,
+  ): Promise<boolean> {
+    if (savedViewDialog?.mode === "EDIT" && savedViewDialog.sourceViewId) {
+      return execute(
+        {
+          type: "UPDATE_SAVED_VIEW",
+          actorId: currentUser.id,
+          viewId: savedViewDialog.sourceViewId,
+          input: value,
+        },
+        "Настройки представления сохранены.",
+      );
+    }
+
+    const viewId = createClientEntityId("saved-view");
+    const saved = await execute(
+      {
+        type: "CREATE_SAVED_VIEW",
+        actorId: currentUser.id,
+        input: {
+          id: viewId,
+          workspaceId,
+          name: value.name,
+          visibility: value.visibility,
+          location: currentSavedViewLocation,
+          query: normalizeWorkItemQuery(workItemQuery),
+          sort: normalizeWorkItemSort(workItemSort),
+        },
+      },
+      "Представление сохранено.",
+    );
+    if (saved) {
+      setCurrentWorkItemView(workItemQuery, workItemSort, viewId);
+    }
+    return saved;
+  }
+
+  async function handleSaveCurrentView(): Promise<void> {
+    if (
+      !activeSavedView ||
+      (activeSavedView.ownerId !== currentUser.id &&
+        activeSavedView.visibility !== "SHARED")
+    ) {
+      openSavedViewDialog();
+      return;
+    }
+    await execute(
+      {
+        type: "UPDATE_SAVED_VIEW",
+        actorId: currentUser.id,
+        viewId: activeSavedView.id,
+        input: {
+          query: normalizeWorkItemQuery(workItemQuery),
+          sort: normalizeWorkItemSort(workItemSort),
+        },
+      },
+      "Представление обновлено.",
+    );
+  }
+
+  async function handleDeleteSavedView(viewId: EntityId): Promise<boolean> {
+    const deleted = await execute(
+      {
+        type: "DELETE_SAVED_VIEW",
+        actorId: currentUser.id,
+        viewId,
+      },
+      "Представление удалено.",
+    );
+    if (deleted && activeSavedViewId === viewId) {
+      setCurrentWorkItemView({ ...EMPTY_WORK_ITEM_QUERY, conditions: [] }, []);
+    }
+    return deleted;
+  }
+
+  function handleToggleSavedViewFavorite(viewId: EntityId, favorite: boolean) {
+    void execute({
+      type: "SET_SAVED_VIEW_FAVORITE",
+      actorId: currentUser.id,
+      viewId,
+      favorite,
+    });
+  }
+
+  function handleToggleWorkItemSelection(itemId: EntityId, selected: boolean) {
+    setBulkDraft({});
+    setBulkDialogOpen(false);
+    setSelectedWorkItemIds((current) => {
+      const visibleIds = new Set(selectableViews.map((view) => view.item.id));
+      const next = new Set([...current].filter((id) => visibleIds.has(id)));
+      if (!selected) {
+        next.delete(itemId);
+        return next;
+      }
+      if (next.size >= 100 && !next.has(itemId)) {
+        showNotice("За одну операцию можно выбрать не более 100 задач.", "warning");
+        return current;
+      }
+      next.add(itemId);
+      return next;
+    });
+  }
+
+  function handleToggleVisibleSelection(
+    workItemIds: EntityId[],
+    selected: boolean,
+  ) {
+    setBulkDraft({});
+    setBulkDialogOpen(false);
+    const next = new Set(selectedWorkItemIds);
+    if (!selected) {
+      workItemIds.forEach((id) => next.delete(id));
+      setSelectedWorkItemIds(next);
+      return;
+    }
+    let limitReached = false;
+    for (const id of workItemIds) {
+      if (next.has(id)) continue;
+      if (next.size >= 100) {
+        limitReached = true;
+        break;
+      }
+      next.add(id);
+    }
+    if (limitReached) {
+      showNotice("За одну операцию можно выбрать не более 100 задач.", "warning");
+    }
+    setSelectedWorkItemIds(next);
+  }
+
+  function handleSelectAllVisible() {
+    setBulkDraft({});
+    setBulkDialogOpen(false);
+    if (selectableViews.length > 100) {
+      showNotice("Выбраны первые 100 задач из текущего представления.", "warning");
+    }
+    setSelectedWorkItemIds(
+      new Set(selectableViews.slice(0, 100).map((view) => view.item.id)),
+    );
+  }
+
+  async function handleBulkUpdate(
+    input: BulkUpdateWorkItemsInput,
+  ): Promise<boolean> {
+    const workItemIds = selectedBulkViews.map((view) => view.item.id);
+    const updated = await execute(
+      {
+        type: "BULK_UPDATE_WORK_ITEMS",
+        actorId: currentUser.id,
+        workItemIds,
+        input,
+      },
+      `Обновлено задач: ${workItemIds.length}.`,
+    );
+    if (updated) {
+      setSelectedWorkItemIds(new Set());
+      setBulkDraft({});
+      setBulkDialogOpen(false);
+    }
+    return updated;
+  }
+
   function navigate(nextSection: AppSection) {
     if (
       selectedView &&
@@ -771,6 +1419,7 @@ export function App() {
     ) {
       return;
     }
+    clearBulkSelection();
     setSelectedWorkItemId(undefined);
     setSelectedTaskDirty(false);
     setSection(nextSection);
@@ -798,6 +1447,7 @@ export function App() {
     ) {
       return;
     }
+    clearBulkSelection();
     setSelectedWorkItemId(undefined);
     setSelectedTaskDirty(false);
     setSelectedProjectId(projectId);
@@ -832,6 +1482,9 @@ export function App() {
     if (!selectedWorkItemId) {
       workItemReturnUrlRef.current = getCurrentBrowserPath();
     }
+    setSelectedWorkItemIds(new Set());
+    setBulkDraft({});
+    setBulkDialogOpen(false);
     setSelectedTaskDirty(false);
     setSelectedWorkItemId(workItemId);
     setSelectedProjectId(item.projectId);
@@ -863,11 +1516,20 @@ export function App() {
     ) {
       return;
     }
+    clearBulkSelection();
     setSelectedWorkItemId(undefined);
     setSelectedTaskDirty(false);
     workItemReturnUrlRef.current = undefined;
     setProjectTab(nextTab);
-    updateBrowserPath(projectRoutePath(selectedProject.key, nextTab));
+    const keepsWorkItemView =
+      nextTab === "BACKLOG" || nextTab === "BOARD" || nextTab === "LIST";
+    updateBrowserPath(
+      `${projectRoutePath(selectedProject.key, nextTab)}${
+        keepsWorkItemView
+          ? workItemViewSearch(workItemQuery, workItemSort, activeSavedViewId)
+          : ""
+      }`,
+    );
   }
 
   function changeTaskViewMode(nextMode: TaskViewMode) {
@@ -892,6 +1554,10 @@ export function App() {
   }
 
   function handleGlobalSearchChange(value: string) {
+    clearBulkSelection();
+    if (value.trim()) {
+      exitAddressedWorkItemView();
+    }
     setSearch(value);
     if (
       value.trim() &&
@@ -1466,6 +2132,98 @@ export function App() {
     stageDialog?.mode === "EDIT"
       ? state.stages.find((stage) => stage.id === stageDialog.stageId)
       : undefined;
+  const savedViewDialogSource = savedViewDialog?.sourceViewId
+    ? state.savedWorkItemViews.find(
+        (view) => view.id === savedViewDialog.sourceViewId,
+      )
+    : undefined;
+
+  function renderWorkItemViewControls(
+    resultCount: number,
+    allItemsLabel: string,
+  ) {
+    return (
+      <section className="work-item-view-controls" aria-label="Представление задач">
+        <SavedViewsBar
+          activeViewId={activeSavedViewId}
+          allItemsLabel={allItemsLabel}
+          canDeleteView={(view) => view.ownerId === currentUser.id}
+          canSaveCurrent={Boolean(
+            activeSavedView &&
+              (activeSavedView.ownerId === currentUser.id ||
+                activeSavedView.visibility === "SHARED"),
+          )}
+          favoriteViewIds={favoriteViewIds}
+          isCurrentViewDirty={isCurrentViewDirty}
+          onCreateView={openSavedViewDialog}
+          onDeleteView={handleDeleteSavedView}
+          onEditView={(viewId) =>
+            setSavedViewDialog({ mode: "EDIT", sourceViewId: viewId })
+          }
+          onSaveCurrent={() => void handleSaveCurrentView()}
+          onSelectView={handleSelectSavedView}
+          onToggleFavorite={handleToggleSavedViewFavorite}
+          views={availableSavedViews}
+        />
+        <details
+          className="work-item-view-controls__query"
+          open={viewFiltersOpen}
+          onToggle={(event) => setViewFiltersOpen(event.currentTarget.open)}
+        >
+          <summary>
+            <span>Условия и сортировка</span>
+            <span>
+              {workItemQuery.conditions.length > 0
+                ? `${workItemQuery.conditions.length} усл.`
+                : "Без условий"}
+              {workItemSort.length > 0
+                ? ` · сортировка: ${workItemSort.length}`
+                : ""}
+            </span>
+          </summary>
+          <div className="work-item-view-controls__query-content">
+            <FilterBuilder
+              fields={filterFieldDefinitions}
+              onChange={handleWorkItemQueryChange}
+              query={workItemQueryDraft}
+              resultCount={resultCount}
+            />
+            <ViewSortControl
+              onChange={handleWorkItemSortChange}
+              sort={workItemSort}
+            />
+          </div>
+        </details>
+      </section>
+    );
+  }
+
+  function renderBulkActions() {
+    return (
+      <BulkActionBar
+        assigneeOptions={bulkAssigneeOptions}
+        draft={bulkDraft}
+        onChange={setBulkDraft}
+        onClearSelection={() => {
+          setSelectedWorkItemIds(new Set());
+          setBulkDraft({});
+        }}
+        onReview={() => setBulkDialogOpen(true)}
+        onSelectAllVisible={handleSelectAllVisible}
+        planningOptions={bulkPlanningOptions}
+        priorityOptions={bulkPriorityOptions}
+        selectedCount={selectedBulkViews.length}
+        stageDisabledReason={
+          selectedBulkProjectIds.size > 1
+            ? "Этап можно изменить только у задач одного проекта."
+            : undefined
+        }
+        stageOptions={bulkStageOptions}
+        statusOptions={bulkStatusOptions}
+        visibleCount={selectableViews.length}
+      />
+    );
+  }
 
   if (dataMode === "SHARED" && !isReady) {
     return (
@@ -1577,11 +2335,7 @@ export function App() {
               type="search"
               value={search}
               placeholder="Поиск проектов и задач…"
-              onChange={(event) =>
-                section === "PROJECT"
-                  ? setSearch(event.target.value)
-                  : handleGlobalSearchChange(event.target.value)
-              }
+              onChange={(event) => handleGlobalSearchChange(event.target.value)}
             />
             <IconButton
               label="Закрыть поиск"
@@ -1599,7 +2353,7 @@ export function App() {
               canCreate={canCreateInProject}
               onCreate={() => setCreateDialog({})}
               onOpenSidebar={() => setMobileSidebarOpen(true)}
-              onSearchChange={setSearch}
+              onSearchChange={handleGlobalSearchChange}
               onTabChange={changeProjectTab}
               project={selectedProject}
               search={search}
@@ -1610,20 +2364,26 @@ export function App() {
             {projectTab === "BACKLOG" ||
             projectTab === "BOARD" ||
             projectTab === "LIST" ? (
-              <div className="project-tools">
-                <StageRail
-                  stages={projectStages}
-                  selectedStageId={selectedStageId}
-                  onChange={setSelectedStageId}
-                />
-                <FilterToolbar
-                  filters={filters}
-                  onChange={setFilters}
-                  statuses={state.workflowStatuses}
-                  types={state.workItemTypes}
-                  users={state.users}
-                />
-              </div>
+              <>
+                {renderWorkItemViewControls(
+                  filteredProjectViews.length,
+                  "Все задачи проекта",
+                )}
+                <div className="project-tools">
+                  <StageRail
+                    stages={projectStages}
+                    selectedStageId={selectedStageId}
+                    onChange={handleStageFilterChange}
+                  />
+                  <FilterToolbar
+                    filters={filters}
+                    onChange={handleQuickFiltersChange}
+                    statuses={state.workflowStatuses}
+                    types={state.workItemTypes}
+                    users={state.users}
+                  />
+                </div>
+              </>
             ) : null}
 
             <div className="project-content">
@@ -1631,6 +2391,16 @@ export function App() {
                 <BacklogView
                   canCreate={canCreateInProject}
                   canEdit={canEditInProject}
+                  preserveOrder
+                  selection={
+                    canEditInProject
+                      ? {
+                          onToggle: handleToggleWorkItemSelection,
+                          onToggleAll: handleToggleVisibleSelection,
+                          selectedIds: selectedWorkItemIds,
+                        }
+                      : undefined
+                  }
                   views={backlogViews}
                   selectedItemId={selectedWorkItemId}
                   onCreate={() =>
@@ -1654,6 +2424,16 @@ export function App() {
               ) : projectTab === "LIST" ? (
                 <WorkItemList
                   canEdit={canEditInProject}
+                  preserveOrder
+                  selection={
+                    canEditInProject
+                      ? {
+                          onToggle: handleToggleWorkItemSelection,
+                          onToggleAll: handleToggleVisibleSelection,
+                          selectedIds: selectedWorkItemIds,
+                        }
+                      : undefined
+                  }
                   views={filteredProjectViews}
                   selectedItemId={selectedWorkItemId}
                   onOpenItem={openWorkItem}
@@ -1814,15 +2594,26 @@ export function App() {
                     </div>
                     <span>{allTaskViews.length} элементов</span>
                   </header>
+                  {renderWorkItemViewControls(allTaskViews.length, "Все задачи")}
                   <FilterToolbar
                     filters={filters}
-                    onChange={setFilters}
+                    onChange={handleQuickFiltersChange}
                     statuses={state.workflowStatuses}
                     types={state.workItemTypes}
                     users={state.users}
                   />
                   <WorkItemList
                     canEdit={canEdit}
+                    preserveOrder
+                    selection={
+                      canEdit
+                        ? {
+                            onToggle: handleToggleWorkItemSelection,
+                            onToggleAll: handleToggleVisibleSelection,
+                            selectedIds: selectedWorkItemIds,
+                          }
+                        : undefined
+                    }
                     views={allTaskViews}
                     selectedItemId={selectedWorkItemId}
                     onOpenItem={openWorkItem}
@@ -1840,6 +2631,8 @@ export function App() {
           unreadCount={unreadNotificationCount}
           onNavigate={navigate}
         />
+
+        {renderBulkActions()}
       </main>
 
       {selectedView ? (
@@ -2036,6 +2829,44 @@ export function App() {
           onDismiss={() => setCreateDialog(undefined)}
         />
       ) : null}
+
+      {savedViewDialog ? (
+        <SavedViewDialog
+          initialName={
+            savedViewDialog.mode === "COPY" && savedViewDialogSource
+              ? `${savedViewDialogSource.name} — копия`
+              : savedViewDialogSource?.name
+          }
+          initialVisibility={
+            savedViewDialog.mode === "COPY"
+              ? "PERSONAL"
+              : savedViewDialogSource?.visibility
+          }
+          mode={savedViewDialog.mode}
+          open
+          onDismiss={() => setSavedViewDialog(undefined)}
+          onSubmit={handleSavedViewSubmit}
+        />
+      ) : null}
+
+      <BulkEditDialog
+        assigneeOptions={bulkAssigneeOptions}
+        draft={bulkDraft}
+        onChange={setBulkDraft}
+        onConfirm={handleBulkUpdate}
+        onDismiss={() => setBulkDialogOpen(false)}
+        open={bulkDialogOpen}
+        planningOptions={bulkPlanningOptions}
+        priorityOptions={bulkPriorityOptions}
+        selectedCount={selectedBulkViews.length}
+        stageDisabledReason={
+          selectedBulkProjectIds.size > 1
+            ? "Этап можно изменить только у задач одного проекта."
+            : undefined
+        }
+        stageOptions={bulkStageOptions}
+        statusOptions={bulkStatusOptions}
+      />
 
       {projectDialog ? (
         <ProjectDialog

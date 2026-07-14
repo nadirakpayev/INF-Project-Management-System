@@ -9,6 +9,7 @@ import { useState } from "react";
 
 import { Button } from "../../components/ui/Button";
 import { Modal } from "../../components/ui/Modal";
+import { DOMAIN_SCHEMA_VERSION } from "../../domain/types";
 
 export interface SettingsDataSummary {
   activityEvents: number;
@@ -85,7 +86,7 @@ export function DataSettingsPanel({
             <p>Сводка данных, которые войдут в полную JSON-копию.</p>
           </div>
           <span className="settings-data__schema">
-            Schema v{dataSummary.schemaVersion ?? 2}
+            Schema v{dataSummary.schemaVersion ?? DOMAIN_SCHEMA_VERSION}
           </span>
         </div>
         <dl className="settings-data__summary">

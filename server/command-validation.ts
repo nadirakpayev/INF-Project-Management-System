@@ -1,11 +1,50 @@
 import type { DomainCommand } from "../src/domain/commands";
-import type { DomainState } from "../src/domain/types";
+import { isSavedViewConfigurationWithinLimit } from "../src/domain/saved-view-limits";
+import {
+  DOMAIN_SCHEMA_VERSION,
+  MAX_SAVED_VIEW_CONDITIONS,
+  MAX_SAVED_VIEW_FILTER_VALUES,
+  MAX_SAVED_VIEW_FILTER_VALUE_LENGTH,
+  MAX_SAVED_VIEW_SORT_FIELDS,
+  type DomainState,
+  type SavedWorkItemViewQuery,
+  type SavedWorkItemViewSort,
+} from "../src/domain/types";
 
 const MAX_COMMANDS_PER_REQUEST = 50;
 const MAX_REQUEST_ID_LENGTH = 128;
 const MAX_ID_LENGTH = 512;
 const MAX_TEXT_LENGTH = 250_000;
 const MAX_STRING_ARRAY_LENGTH = 10_000;
+
+const SAVED_VIEW_ALLOWED_OPERATORS: Record<string, ReadonlySet<string>> = {
+  TYPE: new Set(["IS", "IS_NOT", "IN", "NOT_IN"]),
+  STATUS: new Set(["IS", "IS_NOT", "IN", "NOT_IN"]),
+  ASSIGNEE: new Set(["IS", "IS_NOT", "IN", "NOT_IN", "IS_EMPTY", "IS_NOT_EMPTY"]),
+  PRIORITY: new Set(["IS", "IS_NOT", "IN", "NOT_IN"]),
+  PLANNING_BUCKET: new Set(["IS", "IS_NOT", "IN", "NOT_IN"]),
+  PROJECT: new Set(["IS", "IS_NOT", "IN", "NOT_IN"]),
+  STAGE: new Set(["IS", "IS_NOT", "IN", "NOT_IN", "IS_EMPTY", "IS_NOT_EMPTY"]),
+  LABEL: new Set([
+    "IS",
+    "IS_NOT",
+    "IN",
+    "NOT_IN",
+    "CONTAINS",
+    "IS_EMPTY",
+    "IS_NOT_EMPTY",
+  ]),
+  DUE_DATE: new Set([
+    "IS",
+    "IS_NOT",
+    "IS_EMPTY",
+    "IS_NOT_EMPTY",
+    "BEFORE",
+    "AFTER",
+    "ON_OR_BEFORE",
+    "ON_OR_AFTER",
+  ]),
+};
 
 const COMMAND_TYPES = [
   "ADD_WORKSPACE_USER",
@@ -21,6 +60,7 @@ const COMMAND_TYPES = [
   "DELETE_STAGE",
   "CREATE_WORK_ITEM",
   "UPDATE_WORK_ITEM",
+  "BULK_UPDATE_WORK_ITEMS",
   "MOVE_WORK_ITEM",
   "ARCHIVE_WORK_ITEM",
   "TRANSITION_WORK_ITEM",
@@ -37,6 +77,10 @@ const COMMAND_TYPES = [
   "UNWATCH_WORK_ITEM",
   "SET_NOTIFICATION_READ",
   "MARK_ALL_NOTIFICATIONS_READ",
+  "CREATE_SAVED_VIEW",
+  "UPDATE_SAVED_VIEW",
+  "DELETE_SAVED_VIEW",
+  "SET_SAVED_VIEW_FAVORITE",
 ] as const;
 
 type RemoteCommandType = (typeof COMMAND_TYPES)[number];
@@ -440,6 +484,236 @@ function validateUpdateWorkItemInput(input: JsonObject, path: string): void {
   optionalId(input, "directStageId", path, true);
 }
 
+function validateBulkUpdateWorkItemsInput(input: JsonObject, path: string): void {
+  const allowedKeys = [
+    "statusId",
+    "assigneeId",
+    "priority",
+    "planningBucket",
+    "stageId",
+  ] as const;
+  assertAllowedKeys(input, allowedKeys, path);
+  if (!allowedKeys.some((key) => key in input)) {
+    throw new ApiInputError(`${path} должен содержать хотя бы одно изменяемое поле.`);
+  }
+  optionalId(input, "statusId", path);
+  optionalId(input, "assigneeId", path, true);
+  optionalEnum(
+    input,
+    "priority",
+    ["NO_PRIORITY", "LOW", "MEDIUM", "HIGH", "URGENT"],
+    path,
+  );
+  optionalEnum(input, "planningBucket", ["BACKLOG", "ACTIVE"], path);
+  optionalId(input, "stageId", path, true);
+}
+
+function validateSavedViewLocation(value: unknown, path: string): void {
+  const location = requireObject(value, path);
+  requireEnum(location, "type", ["WORKSPACE", "PROJECT"], path);
+  if (location.type === "PROJECT") {
+    assertAllowedKeys(location, ["type", "projectId"], path);
+    requireId(location, "projectId", path);
+  } else {
+    assertAllowedKeys(location, ["type"], path);
+  }
+}
+
+function isIsoDateString(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  return (
+    new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])))
+      .toISOString()
+      .slice(0, 10) === value
+  );
+}
+
+function validateSavedViewQuery(value: unknown, path: string): void {
+  const query = requireObject(value, path);
+  assertAllowedKeys(query, ["match", "conditions"], path);
+  requireEnum(query, "match", ["ALL", "ANY"], path);
+  if (
+    !Array.isArray(query.conditions) ||
+    query.conditions.length > MAX_SAVED_VIEW_CONDITIONS
+  ) {
+    throw new ApiInputError(`${path}.conditions должен быть массивом не более чем из 20 условий.`);
+  }
+  query.conditions.forEach((value, index) => {
+    const conditionPath = `${path}.conditions[${index}]`;
+    const condition = requireObject(value, conditionPath);
+    assertAllowedKeys(condition, ["field", "operator", "value"], conditionPath);
+    requireEnum(
+      condition,
+      "field",
+      [
+        "TYPE",
+        "STATUS",
+        "ASSIGNEE",
+        "PRIORITY",
+        "PLANNING_BUCKET",
+        "PROJECT",
+        "STAGE",
+        "LABEL",
+        "DUE_DATE",
+      ],
+      conditionPath,
+    );
+    requireEnum(
+      condition,
+      "operator",
+      [
+        "IS",
+        "IS_NOT",
+        "IN",
+        "NOT_IN",
+        "CONTAINS",
+        "IS_EMPTY",
+        "IS_NOT_EMPTY",
+        "BEFORE",
+        "AFTER",
+        "ON_OR_BEFORE",
+        "ON_OR_AFTER",
+      ],
+      conditionPath,
+    );
+    const field = condition.field as string;
+    const operator = condition.operator as string;
+    if (!SAVED_VIEW_ALLOWED_OPERATORS[field]?.has(operator)) {
+      throw new ApiInputError(`${conditionPath}.operator неприменим к выбранному полю.`);
+    }
+    const expectsNoValue =
+      condition.operator === "IS_EMPTY" || condition.operator === "IS_NOT_EMPTY";
+    const expectsArray = condition.operator === "IN" || condition.operator === "NOT_IN";
+    if (expectsNoValue) {
+      if (condition.value !== undefined) {
+        throw new ApiInputError(`${conditionPath}.value не поддерживается выбранным оператором.`);
+      }
+    } else if (expectsArray) {
+      if (
+        !Array.isArray(condition.value) ||
+        condition.value.length === 0 ||
+        condition.value.length > MAX_SAVED_VIEW_FILTER_VALUES ||
+        condition.value.some(
+          (entry) =>
+            typeof entry !== "string" ||
+            entry.length === 0 ||
+            entry.length > MAX_SAVED_VIEW_FILTER_VALUE_LENGTH,
+        )
+      ) {
+        throw new ApiInputError(`${conditionPath}.value должен быть непустым массивом строк.`);
+      }
+    } else if (
+      typeof condition.value !== "string" ||
+      condition.value.length === 0 ||
+      condition.value.length > MAX_SAVED_VIEW_FILTER_VALUE_LENGTH
+    ) {
+      throw new ApiInputError(`${conditionPath}.value должен быть непустой строкой.`);
+    }
+    const values = Array.isArray(condition.value)
+      ? (condition.value as string[])
+      : condition.value === undefined
+        ? []
+        : [condition.value as string];
+    if (new Set(values).size !== values.length) {
+      throw new ApiInputError(`${conditionPath}.value содержит повторы.`);
+    }
+    if (
+      values.some(
+        (entry) =>
+          entry !== entry.trim() ||
+          ((entry === "CURRENT_USER" || entry === "UNASSIGNED") &&
+            field !== "ASSIGNEE") ||
+          (field === "PRIORITY" &&
+            !["NO_PRIORITY", "LOW", "MEDIUM", "HIGH", "URGENT"].includes(entry)) ||
+          (field === "PLANNING_BUCKET" && !["BACKLOG", "ACTIVE"].includes(entry)) ||
+          (field === "DUE_DATE" && !isIsoDateString(entry)),
+      )
+    ) {
+      throw new ApiInputError(`${conditionPath}.value не соответствует выбранному полю.`);
+    }
+  });
+}
+
+function validateSavedViewSort(value: unknown, path: string): void {
+  if (!Array.isArray(value) || value.length > MAX_SAVED_VIEW_SORT_FIELDS) {
+    throw new ApiInputError(`${path} должен быть массивом не более чем из 3 сортировок.`);
+  }
+  const fields = new Set<string>();
+  value.forEach((entry, index) => {
+    const sortPath = `${path}[${index}]`;
+    const sort = requireObject(entry, sortPath);
+    assertAllowedKeys(sort, ["field", "direction"], sortPath);
+    requireEnum(
+      sort,
+      "field",
+      [
+        "UPDATED_AT",
+        "CREATED_AT",
+        "DUE_DATE",
+        "PRIORITY",
+        "STATUS",
+        "TITLE",
+        "PROJECT",
+        "ASSIGNEE",
+      ],
+      sortPath,
+    );
+    requireEnum(sort, "direction", ["ASC", "DESC"], sortPath);
+    if (fields.has(sort.field as string)) {
+      throw new ApiInputError(`${sortPath}.field повторяется.`);
+    }
+    fields.add(sort.field as string);
+  });
+}
+
+function validateCreateSavedViewInput(input: JsonObject, path: string): void {
+  assertAllowedKeys(
+    input,
+    ["id", "workspaceId", "name", "visibility", "location", "query", "sort"],
+    path,
+  );
+  optionalId(input, "id", path);
+  requireId(input, "workspaceId", path);
+  requireString(input, "name", path, 120);
+  requireEnum(input, "visibility", ["PERSONAL", "SHARED"], path);
+  validateSavedViewLocation(input.location, `${path}.location`);
+  validateSavedViewQuery(input.query, `${path}.query`);
+  validateSavedViewSort(input.sort, `${path}.sort`);
+  if (
+    !isSavedViewConfigurationWithinLimit(
+      input.query as unknown as SavedWorkItemViewQuery,
+      input.sort as unknown as SavedWorkItemViewSort[],
+    )
+  ) {
+    throw new ApiInputError(`${path} превышает допустимый размер представления.`);
+  }
+}
+
+function validateUpdateSavedViewInput(input: JsonObject, path: string): void {
+  const allowedKeys = ["name", "visibility", "location", "query", "sort"] as const;
+  assertAllowedKeys(input, allowedKeys, path);
+  if (!allowedKeys.some((key) => key in input)) {
+    throw new ApiInputError(`${path} должен содержать хотя бы одно изменяемое поле.`);
+  }
+  if (input.name !== undefined) requireString(input, "name", path, 120);
+  optionalEnum(input, "visibility", ["PERSONAL", "SHARED"], path);
+  if (input.location !== undefined) {
+    validateSavedViewLocation(input.location, `${path}.location`);
+  }
+  if (input.query !== undefined) validateSavedViewQuery(input.query, `${path}.query`);
+  if (input.sort !== undefined) validateSavedViewSort(input.sort, `${path}.sort`);
+  if (
+    input.query !== undefined &&
+    !isSavedViewConfigurationWithinLimit(
+      input.query as unknown as SavedWorkItemViewQuery,
+      (input.sort ?? []) as unknown as SavedWorkItemViewSort[],
+    )
+  ) {
+    throw new ApiInputError(`${path} превышает допустимый размер представления.`);
+  }
+}
+
 function validateMoveWorkItemInput(input: JsonObject, path: string): void {
   assertAllowedKeys(
     input,
@@ -604,6 +878,25 @@ function validateCommand(value: unknown, index: number): { command: DomainComman
       validateUpdateWorkItemInput(requireObject(command.input, `${path}.input`), `${path}.input`);
       break;
     }
+    case "BULK_UPDATE_WORK_ITEMS": {
+      actorId = validateActorCommand(command, path, ["workItemIds", "input"]);
+      if (
+        !Array.isArray(command.workItemIds) ||
+        command.workItemIds.length === 0 ||
+        command.workItemIds.length > 100 ||
+        command.workItemIds.some(
+          (entry) => typeof entry !== "string" || entry.trim().length === 0 || entry.length > MAX_ID_LENGTH,
+        ) ||
+        new Set(command.workItemIds).size !== command.workItemIds.length
+      ) {
+        throw new ApiInputError(`${path}.workItemIds должен содержать от 1 до 100 уникальных id.`);
+      }
+      validateBulkUpdateWorkItemsInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
     case "MOVE_WORK_ITEM": {
       actorId = validateActorCommand(command, path, ["workItemId", "input"]);
       requireId(command, "workItemId", path);
@@ -700,6 +993,34 @@ function validateCommand(value: unknown, index: number): { command: DomainComman
       actorId = validateActorCommand(command, path, []);
       break;
     }
+    case "CREATE_SAVED_VIEW": {
+      actorId = validateActorCommand(command, path, ["input"]);
+      validateCreateSavedViewInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
+    case "UPDATE_SAVED_VIEW": {
+      actorId = validateActorCommand(command, path, ["viewId", "input"]);
+      requireId(command, "viewId", path);
+      validateUpdateSavedViewInput(
+        requireObject(command.input, `${path}.input`),
+        `${path}.input`,
+      );
+      break;
+    }
+    case "DELETE_SAVED_VIEW": {
+      actorId = validateActorCommand(command, path, ["viewId"]);
+      requireId(command, "viewId", path);
+      break;
+    }
+    case "SET_SAVED_VIEW_FAVORITE": {
+      actorId = validateActorCommand(command, path, ["viewId", "favorite"]);
+      requireId(command, "viewId", path);
+      requireBoolean(command, "favorite", path);
+      break;
+    }
   }
 
   return { command: command as DomainCommand, actorId };
@@ -757,9 +1078,16 @@ export function validateReplacementBody(body: unknown): DomainState {
     "worklogs",
     "activeTimers",
     "activityEvents",
+    "savedWorkItemViews",
+    "savedViewFavorites",
   ] as const;
 
-  requireInteger(state, "schemaVersion", "body.state", 1);
+  const schemaVersion = requireInteger(state, "schemaVersion", "body.state", 1);
+  if (schemaVersion !== DOMAIN_SCHEMA_VERSION) {
+    throw new ApiInputError(
+      `body.state.schemaVersion должен быть равен ${DOMAIN_SCHEMA_VERSION}.`,
+    );
+  }
   requireString(state, "seededAt", "body.state");
   requireId(state, "currentUserId", "body.state");
   for (const key of requiredArrays) {

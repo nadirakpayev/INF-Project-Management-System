@@ -715,7 +715,7 @@ describe("workflow, planning bucket and activity", () => {
 });
 
 describe("watchers and notifications", () => {
-  it("принимает существующую schema v2 без новых optional-полей", () => {
+  it("принимает schema v3 без optional-полей уведомлений", () => {
     const state = seed();
     expect(state.notifications).toBeUndefined();
     expect(state.workItems.every((item) => item.watcherIds === undefined)).toBe(true);

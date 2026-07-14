@@ -4,8 +4,8 @@ import CalendarDays from "lucide-react/dist/esm/icons/calendar-days.mjs";
 import CornerDownRight from "lucide-react/dist/esm/icons/corner-down-right.mjs";
 import ListTree from "lucide-react/dist/esm/icons/list-tree.mjs";
 import LockKeyhole from "lucide-react/dist/esm/icons/lock-keyhole.mjs";
-import { useState } from "react";
-import type { MouseEvent } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { ChangeEvent, MouseEvent } from "react";
 
 import {
   shouldHandleClientNavigation,
@@ -18,16 +18,63 @@ import type { EntityId } from "../../domain/types";
 import type { WorkItemView } from "./view-model";
 import { formatShortDate, PRIORITY_COPY } from "./work-item-copy";
 import { PriorityIcon, WorkItemTypeIcon } from "./work-item-visuals";
+import "./release-0.12.css";
 
 type SortDirection = "ASC" | "DESC";
 
-interface WorkItemListProps {
+export interface WorkItemSelectionProps {
+  disabled?: boolean;
+  onToggle: (workItemId: EntityId, selected: boolean) => void;
+  onToggleAll?: (workItemIds: EntityId[], selected: boolean) => void;
+  selectedIds: ReadonlySet<EntityId>;
+}
+
+export interface WorkItemListProps {
   canEdit: boolean;
   emptyTitle?: string;
   onOpenItem: (workItemId: EntityId) => void;
   onToggleBucket: (workItemId: EntityId) => void;
+  preserveOrder?: boolean;
+  selection?: WorkItemSelectionProps;
   selectedItemId?: EntityId;
   views: WorkItemView[];
+}
+
+interface SelectionCheckboxProps {
+  checked: boolean;
+  disabled?: boolean;
+  indeterminate?: boolean;
+  label: string;
+  onChange: (checked: boolean) => void;
+}
+
+function SelectionCheckbox({
+  checked,
+  disabled,
+  indeterminate = false,
+  label,
+  onChange,
+}: SelectionCheckboxProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (inputRef.current) inputRef.current.indeterminate = indeterminate;
+  }, [indeterminate]);
+
+  function handleChange(event: ChangeEvent<HTMLInputElement>) {
+    onChange(event.currentTarget.checked);
+  }
+
+  return (
+    <input
+      ref={inputRef}
+      className="work-list__selection-checkbox"
+      type="checkbox"
+      aria-label={label}
+      checked={checked}
+      disabled={disabled}
+      onChange={handleChange}
+    />
+  );
 }
 
 function dueSortValue(view: WorkItemView): string {
@@ -48,14 +95,33 @@ export function WorkItemList({
   emptyTitle = "По этим условиям задач нет",
   onOpenItem,
   onToggleBucket,
+  preserveOrder = false,
+  selection,
   selectedItemId,
   views,
 }: WorkItemListProps) {
   const [sortDirection, setSortDirection] = useState<SortDirection>("ASC");
-  const sorted = views.toSorted((left, right) => {
-    const value = dueSortValue(left).localeCompare(dueSortValue(right));
-    return sortDirection === "ASC" ? value : -value;
-  });
+  const sorted = preserveOrder
+    ? views
+    : views.toSorted((left, right) => {
+        const value = dueSortValue(left).localeCompare(dueSortValue(right));
+        return sortDirection === "ASC" ? value : -value;
+      });
+  const selectableIds = sorted.map((view) => view.item.id);
+  const selectedVisibleCount = selection
+    ? selectableIds.filter((id) => selection.selectedIds.has(id)).length
+    : 0;
+  const allVisibleSelected =
+    selectableIds.length > 0 && selectedVisibleCount === selectableIds.length;
+
+  function toggleAll(selected: boolean) {
+    if (!selection) return;
+    if (selection.onToggleAll) {
+      selection.onToggleAll(selectableIds, selected);
+      return;
+    }
+    selectableIds.forEach((id) => selection.onToggle(id, selected));
+  }
 
   if (views.length === 0) {
     return (
@@ -72,22 +138,39 @@ export function WorkItemList({
       <table className="work-list">
         <thead>
           <tr>
+            {selection ? (
+              <th className="work-list__selection-cell">
+                <SelectionCheckbox
+                  checked={allVisibleSelected}
+                  disabled={selection.disabled}
+                  indeterminate={selectedVisibleCount > 0 && !allVisibleSelected}
+                  label="Выбрать все задачи в списке"
+                  onChange={toggleAll}
+                />
+              </th>
+            ) : null}
             <th>Задача</th>
             <th>Статус</th>
             <th>Приоритет</th>
             <th>Исполнитель</th>
             <th>Этап</th>
             <th>
-              <button
-                className="work-list__sort"
-                type="button"
-                onClick={() =>
-                  setSortDirection((current) => (current === "ASC" ? "DESC" : "ASC"))
-                }
-              >
-                Срок
-                <ArrowDownUp size={13} />
-              </button>
+              {preserveOrder ? (
+                <span title="Порядок задан текущим представлением">Срок</span>
+              ) : (
+                <button
+                  className="work-list__sort"
+                  type="button"
+                  onClick={() =>
+                    setSortDirection((current) =>
+                      current === "ASC" ? "DESC" : "ASC",
+                    )
+                  }
+                >
+                  Срок
+                  <ArrowDownUp size={13} />
+                </button>
+              )}
             </th>
             <th>
               <span className="sr-only">Действия</span>
@@ -98,7 +181,21 @@ export function WorkItemList({
           {sorted.map((view) => {
             const priority = PRIORITY_COPY[view.item.priority];
             return (
-              <tr key={view.item.id} data-selected={view.item.id === selectedItemId}>
+              <tr
+                key={view.item.id}
+                data-selected={view.item.id === selectedItemId}
+                data-bulk-selected={selection?.selectedIds.has(view.item.id) || undefined}
+              >
+                {selection ? (
+                  <td className="work-list__selection-cell">
+                    <SelectionCheckbox
+                      checked={selection.selectedIds.has(view.item.id)}
+                      disabled={selection.disabled}
+                      label={`Выбрать задачу ${view.key}`}
+                      onChange={(selected) => selection.onToggle(view.item.id, selected)}
+                    />
+                  </td>
+                ) : null}
                 <td>
                   <a
                     className="work-list__item"
@@ -186,7 +283,18 @@ export function WorkItemList({
               className="work-row-card"
               key={view.item.id}
               data-selected={view.item.id === selectedItemId}
+              data-bulk-selected={selection?.selectedIds.has(view.item.id) || undefined}
             >
+              {selection ? (
+                <span className="work-row-card__selection">
+                  <SelectionCheckbox
+                    checked={selection.selectedIds.has(view.item.id)}
+                    disabled={selection.disabled}
+                    label={`Выбрать задачу ${view.key}`}
+                    onChange={(selected) => selection.onToggle(view.item.id, selected)}
+                  />
+                </span>
+              ) : null}
               <a
                 href={workItemRoutePath(view.key)}
                 data-work-item-id={view.item.id}
