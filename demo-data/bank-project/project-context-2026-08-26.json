@@ -1,0 +1,184 @@
+{
+  "snapshot": {
+    "generatedAt": "2026-08-26",
+    "title": "Bank Project demo context",
+    "scope": "Sanitized project-management context distilled from the local Bank ReqM workspace and the read-only Jira KPTL snapshot.",
+    "sources": [
+      "project/context/current-state/PROJECT_STATE_AUDIT_2026-07-24.md",
+      "project/context/current-state/KPTL_INTERNAL_JIRA_PROJECT_STRUCTURE_2026-06-08.md",
+      "project/context/current-state/CONFLUENCE_OPEN_ITEMS_REGISTER_SNAPSHOT_2026-07-20.md",
+      "project/context/current-state/SERVICE_REQUEST_ZNO_CURRENT_STATE_2026-07-17.md",
+      "project/context/current-state/ELMA_360_EMPLOYEE_DATA_PROFILE_2026-08-10.md",
+      "project/context/current-state/CHANGE_MANAGEMENT_VM_AS_IS_2026-08-17.md",
+      "project/status-reports/integration_status_page_draft_2026-08-17.md",
+      "workstreams/cmdb/docs/01_current_baseline.md",
+      "workstreams/cmdb/docs/04_decisions_assumptions_tbd.md"
+    ],
+    "exclusions": [
+      "credentials, tokens, passwords and session data",
+      "raw attachments and binary workbooks",
+      "private infrastructure addresses and private URLs",
+      "personal contact details and raw employee samples",
+      "Jira comments and account identifiers"
+    ]
+  },
+  "project": {
+    "id": "project-bank-kptl-demo",
+    "key": "BANK",
+    "name": "Bank Project — KapitalBank Jira ITSM 2025",
+    "summary": "Внедрение Jira ITSM: Service Request, CMDB/Jira Assets, Incident/PIR, Service Catalog, интеграции и Change Management.",
+    "description": "Демо-проект собран 26.08.2026 из локального контекста Bank ReqM и Jira KPTL. Внутри сохранены все 270 Jira-задач, их иерархия, статусы, приоритеты, сроки и ответственные, а также управленческий срез по готовности TEST/UAT и PROD. Это снимок для демонстрации возможностей INF PM; он не заменяет Jira, Confluence, утвержденные спецификации или рабочие CMDB-файлы.",
+    "status": "ACTIVE",
+    "health": "AT_RISK",
+    "startDate": "2025-10-10",
+    "targetDate": "2026-12-31",
+    "color": "#0F766E",
+    "owner": "Nadir Akpayev"
+  },
+  "people": [
+    { "displayName": "Nadir Akpayev", "userId": "user-bank-nadir-akpayev", "email": "nadir.akpayev@demo.local", "role": "MANAGER", "jobTitle": "Bank Project manager", "avatarColor": "#0F766E" },
+    { "displayName": "Artur Mamassyov", "userId": "user-bank-artur-mamassyov", "email": "artur.mamassyov@demo.local", "role": "MEMBER", "jobTitle": "Bank Project team — demo profile", "avatarColor": "#2563EB" },
+    { "displayName": "Albina Zhumina", "userId": "user-bank-albina-zhumina", "email": "albina.zhumina@demo.local", "role": "MEMBER", "jobTitle": "Bank Project team — demo profile", "avatarColor": "#7C3AED" },
+    { "displayName": "Yulia Mosenzova", "userId": "user-bank-yulia-mosenzova", "email": "yulia.mosenzova@demo.local", "role": "MEMBER", "jobTitle": "Bank Project team — demo profile", "avatarColor": "#DB2777" },
+    { "displayName": "Alibi Begaidarov", "userId": "user-bank-alibi-begaidarov", "email": "alibi.begaidarov@demo.local", "role": "MEMBER", "jobTitle": "Bank Project team — demo profile", "avatarColor": "#D97706" },
+    { "displayName": "Diana Chekurova", "userId": "user-bank-diana-chekurova", "email": "diana.chekurova@demo.local", "role": "MEMBER", "jobTitle": "Bank Project team — demo profile", "avatarColor": "#0891B2" },
+    { "displayName": "Konstantin Fokhtberger", "userId": "user-bank-konstantin-fokhtberger", "email": "konstantin.fokhtberger@demo.local", "role": "MEMBER", "jobTitle": "Bank Project team — demo profile", "avatarColor": "#4F46E5" },
+    { "displayName": "Marat Popov", "userId": "user-bank-marat-popov", "email": "marat.popov@demo.local", "role": "MEMBER", "jobTitle": "Bank Project team — demo profile", "avatarColor": "#64748B" }
+  ],
+  "stages": [
+    { "id": "stage-bank-foundation", "title": "1. Этап 1 — Foundation", "startDate": "2025-10-10", "endDate": "2026-04-30", "description": "Базовое внедрение ITSM, Incident/PIR и исходная проектная структура." },
+    { "id": "stage-bank-stage2", "title": "2. Этап 2 — Requirements & Delivery", "startDate": "2026-05-01", "endDate": "2026-09-30", "description": "Service Request, CMDB, Service Catalog, интеграции и основная реализация этапа 2." },
+    { "id": "stage-bank-test", "title": "3. Controlled TEST / UAT", "startDate": "2026-07-01", "endDate": "2026-10-31", "description": "Контролируемые сценарии TEST/UAT, E2E-проверки, приемочные доказательства и устранение блокеров." },
+    { "id": "stage-bank-stage3", "title": "4. Этап 3 — Change Management", "startDate": "2026-08-01", "endDate": "2026-12-15", "description": "AS-IS/TO-BE для Change Management и VM lifecycle, согласование и реализация." },
+    { "id": "stage-bank-prod", "title": "5. PROD readiness & Migration", "startDate": "2026-09-01", "endDate": "2026-12-31", "description": "Повторяемые интеграции, приемка, cutover, rollback и миграция в PROD." }
+  ],
+  "decisions": [
+    {
+      "id": "decision-bank-service-first-cmdb",
+      "title": "Service-first CMDB",
+      "description": "Сервис является центральным объектом CMDB. В Jira TEST Service наблюдается как object type 98; Service Type и Service Category используются как ключевые классификаторы. Источник: PROJECT_STATE_AUDIT_2026-07-24.md."
+    },
+    {
+      "id": "decision-bank-cmdb-baseline",
+      "title": "CMDB baseline и рабочая модель разделены",
+      "description": "Master_v1 остается утвержденным baseline. Master_v2.24 — текущая рабочая модель для анализа и Jira TEST; она не становится production baseline без отдельного согласования."
+    },
+    {
+      "id": "decision-bank-employee-model",
+      "title": "Упрощенная Employee organization model",
+      "description": "Отдельные Employee-ссылки Tribe, Squad и Functional Area не используются. Main/Rotation Department и Section-роли сохраняют бизнес-смысл и маршрутизируются по стабильным идентификаторам и типам структуры. Structure Type отражает Agile/Non-Agile."
+    },
+    {
+      "id": "decision-bank-approval-routing",
+      "title": "Двухэтапное согласование Service Request",
+      "description": "Stage 1 — непосредственный руководитель; Stage 2 — директор или Tribe Leader. Сценарии Stage-2-only начинают со второго этапа. Исключения Equipment/VIP/IDM должны очищать и пропускать неприменимые поля и ветки."
+    },
+    {
+      "id": "decision-bank-idm-test",
+      "title": "IDM matrix подтверждена только в TEST",
+      "description": "Получены и загружены 408 строк / 408 уникальных ключей матрицы. Первичная публикация и импорт TEST успешны; повторяемость, PROD-доступ, schedule и E2E остаются отдельными воротами приемки."
+    },
+    {
+      "id": "decision-bank-change-as-is",
+      "title": "Change Management: подтверждено три AS-IS маршрута",
+      "description": "Зафиксированы классический Change, IT Infrastructure Service Request и DevOps/Jenkins/vCenter. Normal и Emergency подтверждены; Standard/Late и финальный TO-BE не должны считаться согласованными без отдельного решения."
+    },
+    {
+      "id": "decision-bank-lifecycle",
+      "title": "Импортированные CI не удаляются автоматически",
+      "description": "Исчезновение записи из источника должно вести к управляемому stale/inactive/archive lifecycle с сохранением истории. Правила retention, reactivation и reconciliation требуют подтвержденных тестов first/repeat/change/missing/restored."
+    },
+    {
+      "id": "decision-bank-security-boundary",
+      "title": "Security boundary демо-данных",
+      "description": "В INF PM не переносятся пароли, токены, cookies, Base64-вложения, приватные адреса, сырые персональные выборки и Jira account IDs. Jira-комментарии и бинарные вложения исключены из снимка."
+    }
+  ],
+  "contextWorkItems": [
+    {
+      "id": "work-item-bank-context-overview",
+      "title": "[Контекст] Текущий срез Bank Project на 26.08.2026",
+      "stageId": "stage-bank-stage2",
+      "status": "IN_PROGRESS",
+      "priority": "HIGH",
+      "assignee": "Nadir Akpayev",
+      "dueDate": "2026-08-31",
+      "description": "В Jira KPTL: 270 задач, 84 активны, 186 завершены; 25 эпиков. Основные активные потоки: Service Request, CMDB/Jira Assets, интеграции, Service Catalog и подготовка Change Management. Этот элемент служит навигационной точкой демо-проекта."
+    },
+    {
+      "id": "work-item-bank-test-readiness",
+      "title": "[Gate] Service Request: controlled TEST / UAT readiness",
+      "stageId": "stage-bank-test",
+      "status": "IN_PROGRESS",
+      "priority": "HIGH",
+      "assignee": "Albina Zhumina",
+      "dueDate": "2026-09-15",
+      "description": "Готовы ранние ручные approval-free сценарии. Ограниченно готовы возвраты по времени, SLA, распределение нагрузки, уведомления и CMDB. Не готовы массовый UAT, автоматическое заполнение согласующих и полные Equipment/VIP/IDM ветки."
+    },
+    {
+      "id": "work-item-bank-approval-blocker",
+      "title": "[Риск] Автоматическое заполнение согласующих и E2E approval branches",
+      "stageId": "stage-bank-test",
+      "status": "TODO",
+      "priority": "URGENT",
+      "assignee": "Albina Zhumina",
+      "dueDate": "2026-09-10",
+      "description": "Для массового UAT нужны полные TEST-данные Employee, руководителей, директоров/Tribe Leaders, substitute/VIP rules и доказательство ветвления Stage 1/Stage 2."
+    },
+    {
+      "id": "work-item-bank-cmdb-repeatability",
+      "title": "[Риск] Повторяемые CMDB imports без дублей",
+      "stageId": "stage-bank-test",
+      "status": "TODO",
+      "priority": "URGENT",
+      "assignee": "Artur Mamassyov",
+      "dueDate": "2026-09-30",
+      "description": "Каждый источник должен пройти first/repeat/change/missing/restored acceptance. Для reconciliation требуются стабильные source IDs; Jira key и display name не являются безопасными ключами дедупликации."
+    },
+    {
+      "id": "work-item-bank-vcenter-identity",
+      "title": "[Блокер] vCenter: стабильный VM identifier и повторяемый источник",
+      "stageId": "stage-bank-test",
+      "status": "TODO",
+      "priority": "HIGH",
+      "assignee": "Artur Mamassyov",
+      "dueDate": "2026-09-30",
+      "description": "CSV snapshot содержит 5,143 VM, но не дает стабильного UUID/MoRef/VM ID. Допустим только одноразовый TEST pilot; schedule и PROD reconciliation запрещены до появления устойчивого идентификатора и repeat evidence."
+    },
+    {
+      "id": "work-item-bank-change-workshop",
+      "title": "[Gate] Change Management TO-BE workshop",
+      "stageId": "stage-bank-stage3",
+      "status": "TODO",
+      "priority": "HIGH",
+      "assignee": "Nadir Akpayev",
+      "dueDate": "2026-10-15",
+      "description": "До TO-BE необходимо подтвердить границы трех AS-IS маршрутов, классификацию Normal/Emergency/Standard/Late, VM deletion/decommission controls, approvals, rollback и Jenkins/vCenter feedback."
+    },
+    {
+      "id": "work-item-bank-prod-gate",
+      "title": "[Gate] PROD migration readiness",
+      "stageId": "stage-bank-prod",
+      "status": "TODO",
+      "priority": "URGENT",
+      "assignee": "Nadir Akpayev",
+      "dueDate": "2026-12-01",
+      "description": "Единая контрольная точка перед переносом: утвержденные требования, повторяемые импорты, E2E/UAT, операционные владельцы, мониторинг, cutover, rollback и формальное решение go/no-go."
+    }
+  ],
+  "prodChecklist": {
+    "id": "checklist-bank-prod-readiness",
+    "workItemId": "work-item-bank-prod-gate",
+    "title": "PROD readiness — обязательные ворота",
+    "items": [
+      { "id": "checklist-item-bank-prod-01", "text": "Зафиксирован утвержденный scope и владельцы всех потоков" },
+      { "id": "checklist-item-bank-prod-02", "text": "Завершены controlled TEST и согласованный UAT" },
+      { "id": "checklist-item-bank-prod-03", "text": "Все CMDB imports повторяются без дублей и потери lifecycle" },
+      { "id": "checklist-item-bank-prod-04", "text": "Approval routing и исключения доказаны E2E" },
+      { "id": "checklist-item-bank-prod-05", "text": "Мониторинг, cadence, support и operational owners назначены" },
+      { "id": "checklist-item-bank-prod-06", "text": "Подготовлены cutover plan и rollback plan" },
+      { "id": "checklist-item-bank-prod-07", "text": "Безопасность и отсутствие секретов в артефактах проверены" },
+      { "id": "checklist-item-bank-prod-08", "text": "Получено формальное go/no-go решение" }
+    ]
+  }
+}
