@@ -230,9 +230,13 @@ if [[ ${integrity_count} != 1 ]]; then
   exit 1
 fi
 
+# psql's regular unaligned output preserves the JSONB text exactly. COPY text
+# format is not suitable here: it doubles backslashes, so a valid JSON string
+# containing an escaped quote (for example an imported smart-link fragment)
+# becomes invalid before the attachment verification parser reads it.
 docker exec "${verify_container}" psql --no-psqlrc --tuples-only --no-align \
   --username=verify --dbname=verify --set=ON_ERROR_STOP=1 \
-  --command="copy (select state::text from inf_shared_state where id = 'primary') to stdout;" \
+  --command="select state::text from inf_shared_state where id = 'primary';" \
   >"${working_dir}/verified-state.json"
 chmod 0600 "${working_dir}/verified-state.json"
 
