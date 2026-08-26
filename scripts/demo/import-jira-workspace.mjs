@@ -11,11 +11,13 @@ const DEFAULT_MANIFEST_PATH = path.resolve(
 );
 const MAX_COMMANDS_PER_REQUEST = 50;
 const APPLY_CONFIRMATION = "JIRA-WORKSPACE";
-const CURRENT_JIRA_USER = "Nadir Akpayev";
+const JIRA_ADMIN_USER = "Nadir Akpayev";
+const CURRENT_PROFILE_USER_ID = "user-alina";
+const CURRENT_PROFILE_JIRA_USER = "Gleb Sologubov";
+const SUPERSEDED_JIRA_USER_ID = "user-jira-gleb-sologubov";
 const REPLACED_PROJECT_KEYS = new Set(["PM", "PORTAL", "MOBILE", "KB", "WEB", "BANK"]);
 const REPLACED_USER_IDS = new Set([
   "user-alexey",
-  "user-alina",
   "user-daniyar",
   "user-maria",
   "user-olga",
@@ -169,7 +171,10 @@ export function validateManifest(manifest) {
     throw new Error("Only privacy-safe demo.local e-mail addresses are allowed.");
   }
   const usersByName = new Map(users.map((user) => [user.displayName, user]));
-  if (!usersByName.has(CURRENT_JIRA_USER)) throw new Error(`${CURRENT_JIRA_USER} is missing.`);
+  if (!usersByName.has(JIRA_ADMIN_USER)) throw new Error(`${JIRA_ADMIN_USER} is missing.`);
+  if (usersByName.get(CURRENT_PROFILE_JIRA_USER)?.userId !== CURRENT_PROFILE_USER_ID) {
+    throw new Error(`${CURRENT_PROFILE_JIRA_USER} must reuse the protected current profile ${CURRENT_PROFILE_USER_ID}.`);
+  }
   const projectsByKey = new Map(projects.map((project) => [project.key, project]));
   const issueByKey = new Map(issues.map((issue) => [issue.key, issue]));
   const projectIssueCounts = new Map(projects.map((project) => [project.key, 0]));
@@ -233,6 +238,11 @@ function resolveUsers(state, users) {
   for (const person of users) {
     const idMatch = byId.get(person.userId);
     const nameMatch = byName.get(person.displayName);
+    if (person.userId === CURRENT_PROFILE_USER_ID) {
+      if (!idMatch) throw new Error(`Protected current profile ${CURRENT_PROFILE_USER_ID} is missing.`);
+      result.set(person.displayName, CURRENT_PROFILE_USER_ID);
+      continue;
+    }
     if (idMatch && nameMatch && idMatch.id !== nameMatch.id) {
       throw new Error(`Jira user ${person.displayName} conflicts with ${idMatch.id}/${nameMatch.id}.`);
     }
@@ -242,6 +252,86 @@ function resolveUsers(state, users) {
     result.set(person.displayName, idMatch?.id ?? nameMatch?.id ?? person.userId);
   }
   return result;
+}
+
+function makeCurrentProfileMigration(state, manifest, actorId, workspaceId) {
+  const desired = manifest.users.find((person) => person.userId === CURRENT_PROFILE_USER_ID);
+  if (!desired) throw new Error(`Manifest does not define ${CURRENT_PROFILE_USER_ID}.`);
+  const target = (state.users ?? []).find((user) => user.id === CURRENT_PROFILE_USER_ID);
+  if (!target || target.status !== "ACTIVE" || state.currentUserId !== target.id) {
+    throw new Error(`Protected current profile ${CURRENT_PROFILE_USER_ID} is unavailable.`);
+  }
+  const planningState = {
+    ...state,
+    users: (state.users ?? []).map((user) => ({ ...user })),
+    workItems: (state.workItems ?? []).map((item) => ({ ...item })),
+    projects: (state.projects ?? []).map((project) => ({ ...project })),
+  };
+  const commands = [];
+  const duplicate = planningState.users.find(
+    (user) =>
+      user.id !== target.id &&
+      (user.id === SUPERSEDED_JIRA_USER_ID ||
+        user.displayName === desired.displayName ||
+        String(user.email).toLowerCase() === desired.email.toLowerCase()),
+  );
+  if (!duplicate) return { commands, planningState };
+
+  const archivedEmail = `archived.${SUPERSEDED_JIRA_USER_ID}@demo.local`;
+  const archivedDisplayName = `${desired.displayName} · архивный дубль`;
+  if (
+    duplicate.displayName !== archivedDisplayName ||
+    duplicate.email !== archivedEmail ||
+    duplicate.jobTitle !== undefined ||
+    duplicate.capacityMinutesPerDay !== undefined
+  ) {
+    commands.push({
+      type: "UPDATE_USER",
+      actorId,
+      workspaceId,
+      userId: duplicate.id,
+      input: {
+        displayName: archivedDisplayName,
+        email: archivedEmail,
+        jobTitle: null,
+        capacityMinutesPerDay: null,
+      },
+    });
+  }
+  duplicate.displayName = archivedDisplayName;
+  duplicate.email = archivedEmail;
+  delete duplicate.jobTitle;
+  delete duplicate.capacityMinutesPerDay;
+
+  for (const item of planningState.workItems.filter((workItem) => workItem.assigneeId === duplicate.id)) {
+    commands.push({
+      type: "UPDATE_WORK_ITEM",
+      actorId,
+      workItemId: item.id,
+      input: { assigneeId: target.id },
+    });
+    item.assigneeId = target.id;
+  }
+  for (const project of planningState.projects.filter((item) => item.ownerId === duplicate.id)) {
+    commands.push({
+      type: "UPDATE_PROJECT",
+      actorId,
+      projectId: project.id,
+      input: { ownerId: target.id },
+    });
+    project.ownerId = target.id;
+  }
+  if (duplicate.status === "ACTIVE") {
+    commands.push({
+      type: "SET_USER_STATUS",
+      actorId,
+      workspaceId,
+      userId: duplicate.id,
+      status: "INACTIVE",
+    });
+    duplicate.status = "INACTIVE";
+  }
+  return { commands, planningState };
 }
 
 function sameOptional(left, right) {
@@ -420,7 +510,7 @@ function makeIssueCommands(state, manifest, actorId, resolvedUserIds) {
   return commands;
 }
 
-function makeCleanupCommands(state, actorId, workspaceId, jiraAdminId) {
+function makeCleanupCommands(state, workspaceId, jiraAdminId) {
   const commands = [];
   const activeTimerUsers = new Set((state.activeTimers ?? []).map((timer) => timer.userId));
   for (const userId of REPLACED_USER_IDS) {
@@ -429,7 +519,6 @@ function makeCleanupCommands(state, actorId, workspaceId, jiraAdminId) {
       throw new Error(`Cannot replace ${userId}: the user has an active timer.`);
     }
   }
-  if (state.currentUserId !== jiraAdminId) commands.push({ type: "SET_CURRENT_USER", userId: jiraAdminId });
   for (const project of state.projects ?? []) {
     if (REPLACED_PROJECT_KEYS.has(project.key) && !project.archivedAt && project.status !== "ARCHIVED") {
       commands.push({ type: "ARCHIVE_PROJECT", actorId: jiraAdminId, projectId: project.id });
@@ -463,14 +552,36 @@ export function buildImportPlan(snapshot, manifest) {
     ?? state.teams?.find((item) => item.workspaceId === workspace.id);
   if (!team) throw new Error("No team found in target workspace.");
   const originalActorId = findActiveAdmin(state, workspace.id);
-  const resolvedUserIds = resolveUsers(state, validated.users);
-  const jiraAdminId = resolvedUserIds.get(CURRENT_JIRA_USER);
+  const migration = makeCurrentProfileMigration(
+    state,
+    manifest,
+    originalActorId,
+    workspace.id,
+  );
+  const planningState = migration.planningState;
+  const resolvedUserIds = resolveUsers(planningState, validated.users);
+  const jiraAdminId = resolvedUserIds.get(JIRA_ADMIN_USER);
   const bootstrap = [
-    ...makeUserCommands(state, manifest, originalActorId, workspace.id, team.id, resolvedUserIds),
-    ...makeProjectCommands(state, manifest, originalActorId, workspace.id, team.id, resolvedUserIds),
+    ...migration.commands,
+    ...makeUserCommands(
+      planningState,
+      manifest,
+      originalActorId,
+      workspace.id,
+      team.id,
+      resolvedUserIds,
+    ),
+    ...makeProjectCommands(
+      planningState,
+      manifest,
+      originalActorId,
+      workspace.id,
+      team.id,
+      resolvedUserIds,
+    ),
   ];
-  const jira = makeIssueCommands(state, manifest, originalActorId, resolvedUserIds);
-  const cleanup = makeCleanupCommands(state, originalActorId, workspace.id, jiraAdminId);
+  const jira = makeIssueCommands(planningState, manifest, originalActorId, resolvedUserIds);
+  const cleanup = makeCleanupCommands(planningState, workspace.id, jiraAdminId);
   const batches = [...chunk(bootstrap), ...chunk(jira), ...chunk(cleanup)];
   return {
     actorId: originalActorId,
@@ -547,11 +658,14 @@ function verifyImportedState(finalSnapshot, manifest, plan) {
   const result = {
     revision: finalSnapshot.revision,
     currentUserId: state.currentUserId,
+    currentUserDisplayName: state.users.find((user) => user.id === state.currentUserId)?.displayName,
     activeProjectKeys: activeProjects.map((project) => project.key).sort(),
     importedIssues: importedIssues.length,
     projectCounts,
     archivedReplacedProjects: state.projects.filter((project) => REPLACED_PROJECT_KEYS.has(project.key) && project.archivedAt).length,
     inactiveReplacedUsers: state.users.filter((user) => REPLACED_USER_IDS.has(user.id) && user.status === "INACTIVE").length,
+    supersededJiraUserInactive:
+      state.users.find((user) => user.id === SUPERSEDED_JIRA_USER_ID)?.status === "INACTIVE",
   };
   const activeKeysMatch = result.activeProjectKeys.length === expectedKeys.size
     && result.activeProjectKeys.every((key) => expectedKeys.has(key));
@@ -560,9 +674,11 @@ function verifyImportedState(finalSnapshot, manifest, plan) {
     !activeKeysMatch ||
     !countsMatch ||
     result.importedIssues !== manifest.snapshot.issueCount ||
-    result.currentUserId !== plan.jiraAdminId ||
+    result.currentUserId !== CURRENT_PROFILE_USER_ID ||
+    result.currentUserDisplayName !== CURRENT_PROFILE_JIRA_USER ||
     result.archivedReplacedProjects !== REPLACED_PROJECT_KEYS.size ||
-    result.inactiveReplacedUsers !== REPLACED_USER_IDS.size
+    result.inactiveReplacedUsers !== REPLACED_USER_IDS.size ||
+    (state.users.some((user) => user.id === SUPERSEDED_JIRA_USER_ID) && !result.supersededJiraUserInactive)
   ) {
     throw new Error(`Post-import verification failed: ${JSON.stringify(result)}.`);
   }

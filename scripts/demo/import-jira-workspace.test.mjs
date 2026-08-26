@@ -153,8 +153,41 @@ describe("internal Jira workspace demo import", () => {
 
     expect(second.totalCommands).toBe(0);
     expect(second.batches).toEqual([]);
-    expect(imported.currentUserId).toBe("user-bank-nadir-akpayev");
+    expect(imported.currentUserId).toBe("user-alina");
+    expect(imported.users.find((user) => user.id === "user-alina")?.displayName).toBe(
+      "Gleb Sologubov",
+    );
     expect(imported.projects.filter((project) => !project.archivedAt)).toHaveLength(10);
     expect(imported.users.filter((user) => user.status === "ACTIVE")).toHaveLength(11);
+  });
+
+  it("converges when a partial run already created the superseded Jira profile", async () => {
+    const manifest = await fixture();
+    const initial = createSeedState();
+    initial.users.push({
+      id: "user-jira-gleb-sologubov",
+      displayName: "Gleb Sologubov",
+      email: "gleb.sologubov@demo.local",
+      status: "ACTIVE",
+      createdAt: "2026-08-26T00:00:00.000Z",
+      updatedAt: "2026-08-26T00:00:00.000Z",
+    });
+    initial.workspaceMembers.push({
+      id: "workspace-member-user-jira-gleb-sologubov",
+      workspaceId: "workspace-inf-pmo",
+      userId: "user-jira-gleb-sologubov",
+      role: "MEMBER",
+      createdAt: "2026-08-26T00:00:00.000Z",
+      updatedAt: "2026-08-26T00:00:00.000Z",
+    });
+    const first = buildImportPlan({ revision: 84, state: initial }, manifest);
+    const imported = simulatePlan(initial, first);
+    const second = buildImportPlan({ revision: 100, state: imported }, manifest);
+
+    expect(first.batches.flat().map((command) => command.type)).toContain("UPDATE_USER");
+    expect(imported.users.find((user) => user.id === "user-jira-gleb-sologubov")?.status).toBe(
+      "INACTIVE",
+    );
+    expect(second.totalCommands).toBe(0);
   });
 });
