@@ -5,6 +5,21 @@ import { readServerConfig } from "./config";
 import { PostgresSharedStateStore } from "./postgres-shared-state-store";
 import { createSeedState } from "../src/data/seed";
 
+function writeOperationalEvent(
+  level: "error" | "fatal",
+  event: string,
+  message: string,
+): void {
+  process.stderr.write(
+    `${JSON.stringify({
+      level,
+      time: new Date().toISOString(),
+      event,
+      message,
+    })}\n`,
+  );
+}
+
 async function startServer(): Promise<void> {
   const config = readServerConfig();
   const store = new PostgresSharedStateStore({
@@ -15,7 +30,11 @@ async function startServer(): Promise<void> {
     receiptRetentionHours: config.receiptRetentionHours,
     receiptMaxRows: config.receiptMaxRows,
     onPoolError: () => {
-      process.stderr.write("Unexpected idle PostgreSQL client error.\n");
+      writeOperationalEvent(
+        "error",
+        "postgres_idle_client_error",
+        "Unexpected idle PostgreSQL client error.",
+      );
     },
   });
 
@@ -60,6 +79,10 @@ async function startServer(): Promise<void> {
 void startServer().catch(() => {
   // Startup details may contain connection information. Keep the process-level
   // message generic; request-time failures are logged by Fastify.
-  process.stderr.write("API server failed to start.\n");
+  writeOperationalEvent(
+    "fatal",
+    "api_start_failed",
+    "API server failed to start.",
+  );
   process.exitCode = 1;
 });

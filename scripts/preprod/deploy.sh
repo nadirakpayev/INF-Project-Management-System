@@ -20,9 +20,9 @@ if [[ ${EUID} -ne 0 ]]; then
 fi
 
 mkdir -p "${releases_dir}" "${shared_dir}"
-install -d -m 0700 "${shared_dir}/attachments"
+install -d -m 0700 "${shared_dir}/attachments" "${shared_dir}/backups"
 if [[ ${EUID} -eq 0 ]]; then
-  chown --reference="${shared_dir}" "${shared_dir}/attachments"
+  chown --reference="${shared_dir}" "${shared_dir}/attachments" "${shared_dir}/backups"
 fi
 export APP_RUNTIME_UID
 export APP_RUNTIME_GID
@@ -128,6 +128,9 @@ COMMAND_RECEIPT_RETENTION_HOURS=168
 LOG_LEVEL=info
 PG_POOL_MAX=10
 PG_STATEMENT_TIMEOUT_MS=5000
+BACKUP_RETENTION_DAYS=14
+BACKUP_MIN_FREE_MB=1024
+BACKUP_MIRROR_DIR=
 EOF
 fi
 chmod 0600 "${env_file}"

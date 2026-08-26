@@ -107,6 +107,19 @@ export interface DashboardAttentionItem {
   dueDate?: string;
 }
 
+export interface DashboardFocusItem {
+  id: string;
+  kind: "OVERDUE_WORK_ITEM" | "UNASSIGNED_URGENT" | "PROJECT_RISK" | "DUE_SOON";
+  severity: "warning" | "danger";
+  title: string;
+  reason: string;
+  context: string;
+  actionLabel: "Открыть" | "Назначить" | "Открыть проект";
+  projectId: EntityId;
+  workItemId?: EntityId;
+  score: number;
+}
+
 export interface RecentActivityItem {
   event: ActivityEvent;
   actor?: User;
@@ -121,6 +134,7 @@ export interface ReleaseDashboardModel {
   kpis: DashboardKpi[];
   projects: ReleaseProjectSummary[];
   attention: DashboardAttentionItem[];
+  focus: DashboardFocusItem[];
   recentActivity: RecentActivityItem[];
   myOpenCount: number;
   todayLabel: string;
@@ -325,6 +339,93 @@ export function buildReleaseDashboardModel(
       );
     });
 
+  const focusCandidates: DashboardFocusItem[] = [];
+  for (const workItem of openItems) {
+    const project = state.projects.find(
+      (candidate) => candidate.id === workItem.projectId,
+    );
+    const assignee = state.users.find((user) => user.id === workItem.assigneeId);
+    const projectContext = project?.name ?? "Проект";
+    if (workItem.priority === "URGENT" && !workItem.assigneeId) {
+      focusCandidates.push({
+        id: `focus-unassigned-${workItem.id}`,
+        kind: "UNASSIGNED_URGENT",
+        severity: "danger",
+        title: workItem.title,
+        reason: "Срочная задача без исполнителя",
+        context: projectContext,
+        actionLabel: "Назначить",
+        projectId: workItem.projectId,
+        workItemId: workItem.id,
+        score: 120,
+      });
+      continue;
+    }
+    if (isOverdue(state, workItem, today)) {
+      const overdueDays = Math.max(
+        1,
+        parseIsoDate(today) - parseIsoDate(workItem.dueDate!),
+      );
+      focusCandidates.push({
+        id: `focus-overdue-${workItem.id}`,
+        kind: "OVERDUE_WORK_ITEM",
+        severity: workItem.priority === "URGENT" ? "danger" : "warning",
+        title: workItem.title,
+        reason: `Просрочено на ${overdueDays} дн.`,
+        context: `${projectContext}${assignee ? ` · ${assignee.displayName}` : ""}`,
+        actionLabel: "Открыть",
+        projectId: workItem.projectId,
+        workItemId: workItem.id,
+        score:
+          80 +
+          (workItem.priority === "URGENT" ? 20 : 0) +
+          (workItem.assigneeId === currentUserId ? 8 : 0) +
+          Math.min(overdueDays, 10),
+      });
+      continue;
+    }
+    if (
+      workItem.assigneeId === currentUserId &&
+      workItem.dueDate &&
+      parseIsoDate(workItem.dueDate) - parseIsoDate(today) <= 2
+    ) {
+      focusCandidates.push({
+        id: `focus-due-${workItem.id}`,
+        kind: "DUE_SOON",
+        severity: "warning",
+        title: workItem.title,
+        reason:
+          workItem.dueDate === today
+            ? "Срок сегодня"
+            : `Срок ${formatDate(workItem.dueDate)}`,
+        context: projectContext,
+        actionLabel: "Открыть",
+        projectId: workItem.projectId,
+        workItemId: workItem.id,
+        score: workItem.priority === "URGENT" ? 78 : 68,
+      });
+    }
+  }
+  for (const project of atRiskProjects) {
+    focusCandidates.push({
+      id: `focus-project-${project.id}`,
+      kind: "PROJECT_RISK",
+      severity: project.health === "OFF_TRACK" ? "danger" : "warning",
+      title: project.name,
+      reason: `${HEALTH_LABELS[project.health]} · срок ${formatDate(project.targetDate)}`,
+      context: "Риск проекта",
+      actionLabel: "Открыть проект",
+      projectId: project.id,
+      score: project.health === "OFF_TRACK" ? 105 : 75,
+    });
+  }
+  const focus = focusCandidates
+    .toSorted(
+      (left, right) =>
+        right.score - left.score || left.title.localeCompare(right.title, "ru"),
+    )
+    .slice(0, 3);
+
   const attention: DashboardAttentionItem[] = [
     ...atRiskProjects.map<DashboardAttentionItem>((project) => ({
       id: `health-${project.id}`,
@@ -430,6 +531,7 @@ export function buildReleaseDashboardModel(
     ],
     projects,
     attention,
+    focus,
     recentActivity,
     myOpenCount: openItems.filter((item) => item.assigneeId === currentUserId).length,
     todayLabel: formatDate(today),

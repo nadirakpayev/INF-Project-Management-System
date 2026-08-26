@@ -3,6 +3,7 @@ import AlertTriangle from "lucide-react/dist/esm/icons/triangle-alert.mjs";
 import ArrowRight from "lucide-react/dist/esm/icons/arrow-right.mjs";
 import BriefcaseBusiness from "lucide-react/dist/esm/icons/briefcase-business.mjs";
 import CalendarClock from "lucide-react/dist/esm/icons/calendar-clock.mjs";
+import CheckCircle2 from "lucide-react/dist/esm/icons/check-circle-2.mjs";
 import CircleGauge from "lucide-react/dist/esm/icons/gauge.mjs";
 import FolderKanban from "lucide-react/dist/esm/icons/folder-kanban.mjs";
 import TrendingUp from "lucide-react/dist/esm/icons/trending-up.mjs";
@@ -107,6 +108,83 @@ export function ReleaseDashboard({
           </span>
         </div>
       </header>
+
+      <section className="release-focus" aria-labelledby="release-focus-heading">
+        <header className="release-focus__header">
+          <div>
+            <h2 id="release-focus-heading">
+              Фокус на сегодня
+              <span aria-label={`${model.focus.length} рекомендаций`}>
+                {model.focus.length}
+              </span>
+            </h2>
+            <p>
+              <CheckCircle2 size={15} aria-hidden="true" />
+              Автоматика проверила сроки, приоритеты, исполнителей и риски проектов.
+            </p>
+          </div>
+          <details className="release-focus__explanation">
+            <summary>Как это работает</summary>
+            <p>
+              Сначала показываются срочные задачи без исполнителя, затем просрочки,
+              риски проектов и ближайшие личные сроки. Система ничего не меняет
+              без вашего действия.
+            </p>
+          </details>
+        </header>
+
+        {model.focus.length > 0 ? (
+          <ol className="release-focus__list">
+            {model.focus.map((item, index) => {
+              const workItem = item.workItemId
+                ? workItemById.get(item.workItemId)
+                : undefined;
+              const project = projectById.get(item.projectId);
+              const href = workItem
+                ? workItemRoutePath(getWorkItemKey(state, workItem))
+                : project
+                  ? projectRoutePath(project.key)
+                  : undefined;
+              const openTarget = () =>
+                item.workItemId
+                  ? onOpenWorkItem?.(item.workItemId)
+                  : onOpenProject?.(item.projectId);
+
+              return (
+                <li data-severity={item.severity} key={item.id}>
+                  <span className="release-focus__rank" aria-hidden="true">
+                    {index + 1}
+                  </span>
+                  <span className="release-signal-dot" aria-hidden="true" />
+                  <span className="release-focus__copy">
+                    <strong>{item.title}</strong>
+                    <small>{item.reason}</small>
+                  </span>
+                  <span className="release-focus__context">{item.context}</span>
+                  {href ? (
+                    <a
+                      className="release-focus__action"
+                      href={href}
+                      onClick={(event) => handleRouteClick(event, openTarget)}
+                    >
+                      {item.actionLabel}
+                      <ArrowRight size={15} aria-hidden="true" />
+                    </a>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ol>
+        ) : (
+          <div className="release-focus__empty">
+            <CheckCircle2 size={19} aria-hidden="true" />
+            <span>
+              <strong>Срочных действий нет</strong>
+              <small>Просрочки, ближайшие сроки и риски не найдены.</small>
+            </span>
+          </div>
+        )}
+      </section>
 
       <section className="release-kpis" aria-label="Ключевые показатели портфеля">
         {model.kpis.map((kpi) => (

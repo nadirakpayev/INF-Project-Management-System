@@ -198,6 +198,20 @@ function clientErrorStatus(error: unknown): number | undefined {
   return undefined;
 }
 
+function isPrivateProxyAddress(address: string): boolean {
+  const normalized = address.toLocaleLowerCase().replace(/^::ffff:/, "");
+  if (normalized === "::1" || normalized === "127.0.0.1") return true;
+  if (normalized.startsWith("10.") || normalized.startsWith("192.168.")) {
+    return true;
+  }
+  const private172 = /^172\.(\d{1,2})\./.exec(normalized);
+  if (private172) {
+    const secondOctet = Number(private172[1]);
+    return secondOctet >= 16 && secondOctet <= 31;
+  }
+  return normalized.startsWith("fc") || normalized.startsWith("fd");
+}
+
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const replaceState = options.allowSharedStateReplace ?? false;
   const runMutationExclusive = createMutationRunner();
@@ -215,7 +229,11 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     maxRequestsPerSocket:
       options.maxRequestsPerSocket ?? DEFAULT_MAX_REQUESTS_PER_SOCKET,
     requestTimeout: options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
-    trustProxy: trustedProxyHops === 0 ? false : trustedProxyHops,
+    trustProxy:
+      trustedProxyHops === 0
+        ? false
+        : (address, hop) =>
+            hop < trustedProxyHops && isPrivateProxyAddress(address),
   });
   const releaseMetadata = {
     ...(options.releaseVersion ? { version: options.releaseVersion } : {}),
@@ -347,6 +365,23 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
             ),
         }),
       );
+
+      const operation = {
+        actorId: commandRequest.actorId,
+        commandCount: commandRequest.commands.length,
+        commandRequestId: commandRequest.requestId,
+        expectedRevision: commandRequest.expectedRevision,
+        resultingRevision: result.snapshot.revision,
+        result: result.kind,
+      };
+      if (
+        result.kind === "revision-conflict" ||
+        result.kind === "request-id-conflict"
+      ) {
+        request.log.warn(operation, "Command batch rejected");
+      } else {
+        request.log.info(operation, "Command batch processed");
+      }
 
       if (result.kind === "revision-conflict") {
         return reply.code(409).send({

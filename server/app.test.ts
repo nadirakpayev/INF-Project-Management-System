@@ -165,6 +165,33 @@ describe("shared-state API", () => {
     expect(repeatedFirstClient.statusCode).toBe(429);
   });
 
+  it("does not trust forwarded addresses from a public direct peer", async () => {
+    const seed = createSeedState(new Date("2026-07-13T12:00:00.000Z"));
+    const app = buildApp({
+      store: new InMemorySharedStateStore(seed),
+      rateLimitMax: 1,
+      rateLimitWindowMs: 60_000,
+      trustedProxyHops: 2,
+    });
+    apps.push(app);
+
+    const first = await app.inject({
+      method: "GET",
+      url: "/api/state",
+      remoteAddress: "203.0.113.10",
+      headers: { "x-forwarded-for": "10.0.0.11" },
+    });
+    const second = await app.inject({
+      method: "GET",
+      url: "/api/state",
+      remoteAddress: "203.0.113.10",
+      headers: { "x-forwarded-for": "10.0.0.12" },
+    });
+
+    expect(first.statusCode).toBe(200);
+    expect(second.statusCode).toBe(429);
+  });
+
   it("applies a command batch atomically and increments the revision once", async () => {
     const { app } = createTestApp();
     const response = await app.inject({

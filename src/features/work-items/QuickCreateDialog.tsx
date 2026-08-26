@@ -33,6 +33,7 @@ export interface QuickCreateInput {
 }
 
 interface QuickCreateDialogProps {
+  defaultAssigneeId?: EntityId;
   defaultBucket?: PlanningBucket;
   defaultParentId?: EntityId;
   defaultProjectId: EntityId;
@@ -47,6 +48,7 @@ interface QuickCreateDialogProps {
 }
 
 export function QuickCreateDialog({
+  defaultAssigneeId,
   defaultBucket = "ACTIVE",
   defaultParentId,
   defaultProjectId,
@@ -78,7 +80,7 @@ export function QuickCreateDialog({
   const [typeId, setTypeId] = useState(defaultType?.id ?? "");
   const [parentId, setParentId] = useState(defaultParentId ?? "");
   const [directStageId, setDirectStageId] = useState("");
-  const [assigneeId, setAssigneeId] = useState("");
+  const [assigneeId, setAssigneeId] = useState(defaultAssigneeId ?? "");
   const [priority, setPriority] = useState<WorkItemPriority>("MEDIUM");
   const [planningBucket, setPlanningBucket] = useState<PlanningBucket>(defaultBucket);
   const [expanded, setExpanded] = useState(Boolean(defaultParentId));
@@ -87,6 +89,7 @@ export function QuickCreateDialog({
 
   const selectedType = types.find((type) => type.id === typeId);
   const selectedParent = workItems.find((item) => item.id === parentId);
+  const selectedAssignee = users.find((user) => user.id === assigneeId);
   const selectedParentProject = selectedParent
     ? projects.find((project) => project.id === selectedParent.projectId)
     : undefined;
@@ -209,6 +212,18 @@ export function QuickCreateDialog({
             setDirectStageId("");
           }}
         />
+
+        {defaultAssigneeId && selectedAssignee ? (
+          <div className="quick-create-form__smart-default" role="note">
+            <span>
+              Исполнитель: <strong>{selectedAssignee.displayName}</strong>
+              <small>Подставлено из контекста «Моя работа».</small>
+            </span>
+            <Button variant="ghost" onClick={() => setExpanded(true)}>
+              Изменить
+            </Button>
+          </div>
+        ) : null}
 
         <Button
           className="quick-create-form__more"

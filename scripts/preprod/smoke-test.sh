@@ -116,8 +116,9 @@ assert_response_contains /projects/SMOKE/board '<div id="root"></div>'
 assert_response_contains '/browse/SMOKE-1?view=panel' '<div id="root"></div>'
 assert_response_contains /api/health/live '"status":"live"'
 assert_response_contains /api/health/ready '"status":"ready"'
-assert_response_contains /api/health/live '"version":"0.15.0"'
-assert_response_contains /api/health/ready '"version":"0.15.0"'
+expected_version=${INF_PROJECT_EXPECTED_VERSION:-${APP_VERSION:-0.16.0}}
+assert_response_contains /api/health/live "\"version\":\"${expected_version}\""
+assert_response_contains /api/health/ready "\"version\":\"${expected_version}\""
 expected_git_sha=${INF_PROJECT_EXPECTED_SHA:-${APP_GIT_SHA:-}}
 if [[ -n ${expected_git_sha} && ${expected_git_sha} != development ]]; then
   assert_response_contains /api/health/live "\"gitSha\":\"${expected_git_sha}\""

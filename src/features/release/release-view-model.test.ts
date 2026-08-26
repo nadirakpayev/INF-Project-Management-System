@@ -29,6 +29,14 @@ describe("release dashboard view model", () => {
       workItemId: "work-item-pm-2",
       severity: "danger",
     });
+    expect(model.focus).toHaveLength(3);
+    expect(model.focus[0]).toMatchObject({
+      kind: "OVERDUE_WORK_ITEM",
+      workItemId: "work-item-pm-2",
+      severity: "danger",
+      actionLabel: "Открыть",
+    });
+    expect(model.focus[0]?.reason).toBe("Просрочено на 1 дн.");
     expect(model.projects[0]?.project.id).toBe(SEED_IDS.projects.mobile);
   });
 
@@ -45,6 +53,7 @@ describe("release dashboard view model", () => {
 
     expect(model.projects.some((item) => item.project.id === project!.id)).toBe(false);
     expect(model.attention.some((item) => item.projectId === project!.id)).toBe(false);
+    expect(model.focus.some((item) => item.projectId === project!.id)).toBe(false);
     expect(model.kpis.find((kpi) => kpi.id === "OVERDUE")?.value).toBe(3);
   });
 });

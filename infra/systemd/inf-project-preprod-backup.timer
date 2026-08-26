@@ -1,0 +1,11 @@
+[Unit]
+Description=Run INF Project verified backup every day
+
+[Timer]
+OnCalendar=*-*-* 02:15:00
+RandomizedDelaySec=30min
+Persistent=true
+Unit=inf-project-preprod-backup.service
+
+[Install]
+WantedBy=timers.target

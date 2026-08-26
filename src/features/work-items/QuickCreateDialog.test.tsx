@@ -46,4 +46,33 @@ describe("QuickCreateDialog hierarchy defaults", () => {
       }),
     );
   });
+
+  it("прозрачно подставляет исполнителя из контекста «Моя работа»", async () => {
+    const user = userEvent.setup();
+    const onCreate = vi.fn();
+
+    render(
+      <QuickCreateDialog
+        defaultAssigneeId={SEED_IDS.users.alina}
+        defaultProjectId={SEED_IDS.projects.pmSystem}
+        onCreate={onCreate}
+        onDismiss={vi.fn()}
+        projects={state.projects}
+        stages={state.stages}
+        types={state.workItemTypes}
+        users={state.users}
+        workItems={state.workItems}
+      />,
+    );
+
+    expect(
+      screen.getByText("Подставлено из контекста «Моя работа».")
+    ).toBeInTheDocument();
+    await user.type(screen.getByRole("textbox", { name: "Название" }), "Проверить отчёт");
+    await user.click(screen.getByRole("button", { name: /^Создать$/ }));
+
+    expect(onCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ assigneeId: SEED_IDS.users.alina }),
+    );
+  });
 });

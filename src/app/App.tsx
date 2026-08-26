@@ -59,39 +59,20 @@ import {
   type AppSection,
 } from "../features/navigation/AppNavigation";
 import { GlobalHeader } from "../features/navigation/GlobalHeader";
-import {
-  BudgetServiceDialog,
-  type BudgetServiceFormInput,
-} from "../features/financials/BudgetServiceDialog";
-import {
-  ProjectBudgetDialog,
-  type ProjectBudgetFormInput,
-} from "../features/financials/ProjectBudgetDialog";
-import { ResourcePlanningView } from "../features/planning/ResourcePlanningView";
-import {
-  ProjectDialog,
-  type ProjectFormInput,
-} from "../features/projects/ProjectDialog";
+import type { BudgetServiceFormInput } from "../features/financials/BudgetServiceDialog";
+import type { ProjectBudgetFormInput } from "../features/financials/ProjectBudgetDialog";
+import type { ProjectFormInput } from "../features/projects/ProjectDialog";
 import { ProjectHeader, type ProjectTab } from "../features/projects/ProjectHeader";
-import {
-  ProjectOverview,
-  type StageMetric,
-} from "../features/projects/ProjectOverview";
-import { ProjectRegistry } from "../features/projects/ProjectRegistry";
-import { StageDialog, type StageFormInput } from "../features/projects/StageDialog";
+import type { StageMetric } from "../features/projects/ProjectOverview";
+import type { StageFormInput } from "../features/projects/StageDialog";
 import { StageRail } from "../features/projects/StageRail";
-import { ReleaseDashboard } from "../features/release/ReleaseDashboard";
-import { ProjectTimeline } from "../features/release/ProjectTimeline";
-import { DataManagementDialog } from "../features/settings/DataManagementDialog";
-import { SettingsView } from "../features/settings/SettingsView";
 import type { UserDialogValues } from "../features/settings/UserDialog";
 import { BacklogView } from "../features/work-items/BacklogView";
 import { BulkActionBar } from "../features/work-items/BulkActionBar";
 import { BulkEditDialog } from "../features/work-items/BulkEditDialog";
-import {
-  BoardView,
-  type BoardMoveDestination,
-  type BoardMoveValidation,
+import type {
+  BoardMoveDestination,
+  BoardMoveValidation,
 } from "../features/work-items/BoardView";
 import {
   FilterToolbar,
@@ -105,7 +86,6 @@ import {
   type WorkItemFilters,
 } from "../features/work-items/work-item-filters";
 import { MyWorkView } from "../features/work-items/MyWorkView";
-import { MoveWorkItemDialog } from "../features/work-items/MoveWorkItemDialog";
 import {
   QuickCreateDialog,
   type QuickCreateInput,
@@ -159,6 +139,71 @@ import "./app.css";
 const WorkItemDetails = lazy(async () => {
   const module = await import("../features/work-items/WorkItemDetails");
   return { default: module.WorkItemDetails };
+});
+
+const BoardView = lazy(async () => {
+  const module = await import("../features/work-items/BoardView");
+  return { default: module.BoardView };
+});
+
+const ReleaseDashboard = lazy(async () => {
+  const module = await import("../features/release/ReleaseDashboard");
+  return { default: module.ReleaseDashboard };
+});
+
+const ProjectTimeline = lazy(async () => {
+  const module = await import("../features/release/ProjectTimeline");
+  return { default: module.ProjectTimeline };
+});
+
+const ProjectOverview = lazy(async () => {
+  const module = await import("../features/projects/ProjectOverview");
+  return { default: module.ProjectOverview };
+});
+
+const ProjectRegistry = lazy(async () => {
+  const module = await import("../features/projects/ProjectRegistry");
+  return { default: module.ProjectRegistry };
+});
+
+const ProjectDialog = lazy(async () => {
+  const module = await import("../features/projects/ProjectDialog");
+  return { default: module.ProjectDialog };
+});
+
+const StageDialog = lazy(async () => {
+  const module = await import("../features/projects/StageDialog");
+  return { default: module.StageDialog };
+});
+
+const MoveWorkItemDialog = lazy(async () => {
+  const module = await import("../features/work-items/MoveWorkItemDialog");
+  return { default: module.MoveWorkItemDialog };
+});
+
+const ResourcePlanningView = lazy(async () => {
+  const module = await import("../features/planning/ResourcePlanningView");
+  return { default: module.ResourcePlanningView };
+});
+
+const SettingsView = lazy(async () => {
+  const module = await import("../features/settings/SettingsView");
+  return { default: module.SettingsView };
+});
+
+const ProjectBudgetDialog = lazy(async () => {
+  const module = await import("../features/financials/ProjectBudgetDialog");
+  return { default: module.ProjectBudgetDialog };
+});
+
+const BudgetServiceDialog = lazy(async () => {
+  const module = await import("../features/financials/BudgetServiceDialog");
+  return { default: module.BudgetServiceDialog };
+});
+
+const DataManagementDialog = lazy(async () => {
+  const module = await import("../features/settings/DataManagementDialog");
+  return { default: module.DataManagementDialog };
 });
 
 const NotificationInboxView = lazy(async () => {
@@ -2635,17 +2680,21 @@ export function App() {
                   onToggleBucket={toggleBucket}
                 />
               ) : projectTab === "BOARD" ? (
-                <BoardView
-                  canEdit={canEditInProject}
-                  columns={state.boardColumns}
-                  getMoveValidation={getBoardMoveValidation}
-                  views={activeBoardViews}
-                  selectedItemId={selectedWorkItemId}
-                  onCreateInColumn={(destination) => setCreateDialog({ destination })}
-                  onInvalidMove={(reason) => showNotice(reason, "warning")}
-                  onMove={handleBoardMove}
-                  onOpenItem={openWorkItem}
-                />
+                <Suspense
+                  fallback={<div className="section-loading" role="status">Открываем доску…</div>}
+                >
+                  <BoardView
+                    canEdit={canEditInProject}
+                    columns={state.boardColumns}
+                    getMoveValidation={getBoardMoveValidation}
+                    views={activeBoardViews}
+                    selectedItemId={selectedWorkItemId}
+                    onCreateInColumn={(destination) => setCreateDialog({ destination })}
+                    onInvalidMove={(reason) => showNotice(reason, "warning")}
+                    onMove={handleBoardMove}
+                    onOpenItem={openWorkItem}
+                  />
+                </Suspense>
               ) : projectTab === "LIST" ? (
                 <WorkItemList
                   canEdit={canEditInProject}
@@ -2665,29 +2714,37 @@ export function App() {
                   onToggleBucket={toggleBucket}
                 />
               ) : projectTab === "TIMELINE" ? (
-                <ProjectTimeline
-                  state={state}
-                  project={selectedProject}
-                  currentUser={currentUser}
-                  today={today}
-                  onOpenWorkItem={openWorkItem}
-                />
+                <Suspense
+                  fallback={<div className="section-loading" role="status">Открываем план проекта…</div>}
+                >
+                  <ProjectTimeline
+                    state={state}
+                    project={selectedProject}
+                    currentUser={currentUser}
+                    today={today}
+                    onOpenWorkItem={openWorkItem}
+                  />
+                </Suspense>
               ) : projectTab === "WORKLOAD" ? (
-                <ResourcePlanningView
-                  canSchedule={
-                    canManageResources && selectedProjectResourcePlanIsMutable
-                  }
-                  scope={{ kind: "PROJECT", projectId: selectedProject.id }}
-                  state={state}
-                  today={today}
-                  onCreateAbsence={createResourceAbsence}
-                  onCreateBooking={createResourceBooking}
-                  onDeleteAbsence={deleteResourceAbsence}
-                  onDeleteBooking={deleteResourceBooking}
-                  onOpenWorkItem={openWorkItem}
-                  onUpdateAbsence={updateResourceAbsence}
-                  onUpdateBooking={updateResourceBooking}
-                />
+                <Suspense
+                  fallback={<div className="section-loading" role="status">Открываем план ресурсов…</div>}
+                >
+                  <ResourcePlanningView
+                    canSchedule={
+                      canManageResources && selectedProjectResourcePlanIsMutable
+                    }
+                    scope={{ kind: "PROJECT", projectId: selectedProject.id }}
+                    state={state}
+                    today={today}
+                    onCreateAbsence={createResourceAbsence}
+                    onCreateBooking={createResourceBooking}
+                    onDeleteAbsence={deleteResourceAbsence}
+                    onDeleteBooking={deleteResourceBooking}
+                    onOpenWorkItem={openWorkItem}
+                    onUpdateAbsence={updateResourceAbsence}
+                    onUpdateBooking={updateResourceBooking}
+                  />
+                </Suspense>
               ) : projectTab === "BUDGET" ? (
                 <Suspense
                   fallback={
@@ -2768,48 +2825,56 @@ export function App() {
                   />
                 </Suspense>
               ) : (
-                <ProjectOverview
-                  canManage={canManageProjectStages || canManageProject}
-                  owner={state.users.find((user) => user.id === selectedProject.ownerId)}
-                  progress={getProjectProgress(state, selectedProject.id)}
-                  project={selectedProject}
-                  stageMetrics={stageMetrics}
-                  onCreateStage={() => setStageDialog({ mode: "CREATE" })}
-                  onDeleteStage={deleteStage}
-                  onEditProject={() =>
-                    setProjectDialog({ mode: "EDIT", projectId: selectedProject.id })
-                  }
-                  onEditStage={(stageId) => setStageDialog({ mode: "EDIT", stageId })}
-                  onMoveStage={moveStage}
-                />
+                <Suspense
+                  fallback={<div className="section-loading" role="status">Открываем обзор проекта…</div>}
+                >
+                  <ProjectOverview
+                    canManage={canManageProjectStages || canManageProject}
+                    owner={state.users.find((user) => user.id === selectedProject.ownerId)}
+                    progress={getProjectProgress(state, selectedProject.id)}
+                    project={selectedProject}
+                    stageMetrics={stageMetrics}
+                    onCreateStage={() => setStageDialog({ mode: "CREATE" })}
+                    onDeleteStage={deleteStage}
+                    onEditProject={() =>
+                      setProjectDialog({ mode: "EDIT", projectId: selectedProject.id })
+                    }
+                    onEditStage={(stageId) => setStageDialog({ mode: "EDIT", stageId })}
+                    onMoveStage={moveStage}
+                  />
+                </Suspense>
               )}
             </div>
           </>
         ) : section === "SETTINGS" ? (
-          <SettingsView
-            canReplaceData={dataMode === "LOCAL" || canReplaceSharedState}
-            canManage={canManageWorkspace}
-            currentUserId={currentUser.id}
-            dataSummary={{
-              schemaVersion: state.schemaVersion,
-              users: state.users.length,
-              projects: state.projects.length,
-              workItems: state.workItems.length,
-              worklogs: state.worklogs.length,
-              comments: state.comments.length,
-              activityEvents: state.activityEvents.length,
-            }}
-            hasRecovery={Boolean(recovery)}
-            onAddUser={handleAddWorkspaceUser}
-            onOpenDataManagement={openDataManagement}
-            onResetDemo={resetDemoState}
-            onSetUserRole={handleSetUserRole}
-            onSetUserStatus={handleSetUserStatus}
-            onUpdateUser={handleUpdateWorkspaceUser}
-            users={workspaceUserRecords}
-            workspace={workspace}
-            sharedMode={dataMode === "SHARED"}
-          />
+          <Suspense
+            fallback={<div className="section-loading" role="status">Открываем настройки…</div>}
+          >
+            <SettingsView
+              canReplaceData={dataMode === "LOCAL" || canReplaceSharedState}
+              canManage={canManageWorkspace}
+              currentUserId={currentUser.id}
+              dataSummary={{
+                schemaVersion: state.schemaVersion,
+                users: state.users.length,
+                projects: state.projects.length,
+                workItems: state.workItems.length,
+                worklogs: state.worklogs.length,
+                comments: state.comments.length,
+                activityEvents: state.activityEvents.length,
+              }}
+              hasRecovery={Boolean(recovery)}
+              onAddUser={handleAddWorkspaceUser}
+              onOpenDataManagement={openDataManagement}
+              onResetDemo={resetDemoState}
+              onSetUserRole={handleSetUserRole}
+              onSetUserStatus={handleSetUserStatus}
+              onUpdateUser={handleUpdateWorkspaceUser}
+              users={workspaceUserRecords}
+              workspace={workspace}
+              sharedMode={dataMode === "SHARED"}
+            />
+          </Suspense>
         ) : (
           <>
             <GlobalHeader
@@ -2822,14 +2887,18 @@ export function App() {
               unreadCount={unreadNotificationCount}
             />
             {section === "DASHBOARD" ? (
-              <ReleaseDashboard
-                state={state}
-                currentUser={currentUser}
-                selectedProjectId={selectedProject.id}
-                today={today}
-                onOpenProject={openProject}
-                onOpenWorkItem={openWorkItemFromPortfolio}
-              />
+              <Suspense
+                fallback={<div className="section-loading" role="status">Открываем обзор портфеля…</div>}
+              >
+                <ReleaseDashboard
+                  state={state}
+                  currentUser={currentUser}
+                  selectedProjectId={selectedProject.id}
+                  today={today}
+                  onOpenProject={openProject}
+                  onOpenWorkItem={openWorkItemFromPortfolio}
+                />
+              </Suspense>
             ) : section === "INBOX" ? (
               <div className="global-content">
                 <Suspense
@@ -2864,20 +2933,24 @@ export function App() {
                 </Suspense>
               </div>
             ) : section === "RESOURCES" ? (
-              <ResourcePlanningView
-                canSchedule={canManageResources}
-                initialRangeWeeks={2}
-                scope={{ kind: "WORKSPACE", workspaceId }}
-                state={state}
-                today={today}
-                onCreateAbsence={createResourceAbsence}
-                onCreateBooking={createResourceBooking}
-                onDeleteAbsence={deleteResourceAbsence}
-                onDeleteBooking={deleteResourceBooking}
-                onOpenWorkItem={openWorkItem}
-                onUpdateAbsence={updateResourceAbsence}
-                onUpdateBooking={updateResourceBooking}
-              />
+              <Suspense
+                fallback={<div className="section-loading" role="status">Открываем ресурсы…</div>}
+              >
+                <ResourcePlanningView
+                  canSchedule={canManageResources}
+                  initialRangeWeeks={2}
+                  scope={{ kind: "WORKSPACE", workspaceId }}
+                  state={state}
+                  today={today}
+                  onCreateAbsence={createResourceAbsence}
+                  onCreateBooking={createResourceBooking}
+                  onDeleteAbsence={deleteResourceAbsence}
+                  onDeleteBooking={deleteResourceBooking}
+                  onOpenWorkItem={openWorkItem}
+                  onUpdateAbsence={updateResourceAbsence}
+                  onUpdateBooking={updateResourceBooking}
+                />
+              </Suspense>
             ) : section === "FINANCIALS" ? (
               <Suspense
                 fallback={
@@ -2899,18 +2972,22 @@ export function App() {
             ) : (
               <div className="global-content">
               {section === "PROJECTS" ? (
-                <ProjectRegistry
-                  canManage={canManageProjects}
-                  owners={state.users}
-                  progressByProject={progressByProject}
-                  projects={visibleProjects}
-                  showArchived={showArchived}
-                  onArchive={archiveProject}
-                  onCreate={() => setProjectDialog({ mode: "CREATE" })}
-                  onEdit={(projectId) => setProjectDialog({ mode: "EDIT", projectId })}
-                  onOpen={openProject}
-                  onToggleArchived={() => setShowArchived((current) => !current)}
-                />
+                <Suspense
+                  fallback={<div className="section-loading" role="status">Открываем проекты…</div>}
+                >
+                  <ProjectRegistry
+                    canManage={canManageProjects}
+                    owners={state.users}
+                    progressByProject={progressByProject}
+                    projects={visibleProjects}
+                    showArchived={showArchived}
+                    onArchive={archiveProject}
+                    onCreate={() => setProjectDialog({ mode: "CREATE" })}
+                    onEdit={(projectId) => setProjectDialog({ mode: "EDIT", projectId })}
+                    onOpen={openProject}
+                    onToggleArchived={() => setShowArchived((current) => !current)}
+                  />
+                </Suspense>
               ) : section === "MY_WORK" ? (
                 <MyWorkView
                   canEdit={canEdit}
@@ -3328,16 +3405,19 @@ export function App() {
       ) : null}
 
       {moveDialogOpen && selectedItem ? (
-        <MoveWorkItemDialog
-          state={state}
-          workItemId={selectedItem.id}
-          onDismiss={() => setMoveDialogOpen(false)}
-          onMove={moveSelectedWorkItem}
-        />
+        <Suspense fallback={<div className="section-loading" role="status">Открываем перенос…</div>}>
+          <MoveWorkItemDialog
+            state={state}
+            workItemId={selectedItem.id}
+            onDismiss={() => setMoveDialogOpen(false)}
+            onMove={moveSelectedWorkItem}
+          />
+        </Suspense>
       ) : null}
 
       {createDialog ? (
         <QuickCreateDialog
+          defaultAssigneeId={section === "MY_WORK" ? currentUser.id : undefined}
           defaultBucket={createDialog.destination?.planningBucket}
           defaultParentId={createDialog.parentId}
           defaultProjectId={selectedProject.id}
@@ -3391,83 +3471,93 @@ export function App() {
       />
 
       {projectDialog ? (
-        <ProjectDialog
-          defaultOwnerId={currentUser.id}
-          project={dialogProject}
-          users={state.users}
-          onSave={saveProject}
-          onDismiss={() => setProjectDialog(undefined)}
-        />
+        <Suspense fallback={<div className="section-loading" role="status">Открываем проект…</div>}>
+          <ProjectDialog
+            defaultOwnerId={currentUser.id}
+            project={dialogProject}
+            users={state.users}
+            onSave={saveProject}
+            onDismiss={() => setProjectDialog(undefined)}
+          />
+        </Suspense>
       ) : null}
 
       {stageDialog ? (
-        <StageDialog
-          project={selectedProject}
-          stage={dialogStage}
-          onSave={saveStage}
-          onDismiss={() => setStageDialog(undefined)}
-        />
+        <Suspense fallback={<div className="section-loading" role="status">Открываем этап…</div>}>
+          <StageDialog
+            project={selectedProject}
+            stage={dialogStage}
+            onSave={saveStage}
+            onDismiss={() => setStageDialog(undefined)}
+          />
+        </Suspense>
       ) : null}
 
       {financialDialog?.type === "PROJECT_BUDGET" &&
       financialDialogProject ? (
-        <ProjectBudgetDialog
-          budget={financialDialogBudget}
-          clientCompanies={state.clientCompanies.filter(
-            (company) =>
-              company.workspaceId === financialDialogProject.workspaceId,
-          )}
-          currencyLocked={state.worklogs.some(
-            (worklog) =>
-              worklog.projectId === financialDialogProject.id &&
-              worklog.currencyCodeSnapshot !== undefined,
-          )}
-          onDismiss={() => setFinancialDialog(undefined)}
-          onSave={(input) =>
-            saveProjectBudget(financialDialogProject.id, input)
-          }
-          project={financialDialogProject}
-        />
+        <Suspense fallback={<div className="section-loading" role="status">Открываем бюджет…</div>}>
+          <ProjectBudgetDialog
+            budget={financialDialogBudget}
+            clientCompanies={state.clientCompanies.filter(
+              (company) =>
+                company.workspaceId === financialDialogProject.workspaceId,
+            )}
+            currencyLocked={state.worklogs.some(
+              (worklog) =>
+                worklog.projectId === financialDialogProject.id &&
+                worklog.currencyCodeSnapshot !== undefined,
+            )}
+            onDismiss={() => setFinancialDialog(undefined)}
+            onSave={(input) =>
+              saveProjectBudget(financialDialogProject.id, input)
+            }
+            project={financialDialogProject}
+          />
+        </Suspense>
       ) : null}
 
       {(financialDialog?.type === "CREATE_SERVICE" ||
         financialDialog?.type === "EDIT_SERVICE") &&
       financialDialogBudget ? (
-        <BudgetServiceDialog
-          billingModelLocked={
-            financialDialogService !== undefined &&
-            state.worklogs.some(
-              (worklog) =>
-                worklog.budgetServiceId === financialDialogService.id,
-            )
-          }
-          budget={financialDialogBudget}
-          onDismiss={() => setFinancialDialog(undefined)}
-          onSave={(input) =>
-            saveBudgetService(
-              financialDialog.projectId,
-              financialDialog.type === "EDIT_SERVICE"
-                ? financialDialog.serviceId
-                : undefined,
-              input,
-            )
-          }
-          service={financialDialogService}
-        />
+        <Suspense fallback={<div className="section-loading" role="status">Открываем услугу…</div>}>
+          <BudgetServiceDialog
+            billingModelLocked={
+              financialDialogService !== undefined &&
+              state.worklogs.some(
+                (worklog) =>
+                  worklog.budgetServiceId === financialDialogService.id,
+              )
+            }
+            budget={financialDialogBudget}
+            onDismiss={() => setFinancialDialog(undefined)}
+            onSave={(input) =>
+              saveBudgetService(
+                financialDialog.projectId,
+                financialDialog.type === "EDIT_SERVICE"
+                  ? financialDialog.serviceId
+                  : undefined,
+                input,
+              )
+            }
+            service={financialDialogService}
+          />
+        </Suspense>
       ) : null}
 
       {dataDialogOpen ? (
-        <DataManagementDialog
-          allowImport={dataMode === "LOCAL" || canReplaceSharedState}
-          state={state}
-          recovery={recovery}
-          onDismiss={() => setDataDialogOpen(false)}
-          onDismissRecovery={dismissRecovery}
-          onExportData={exportData}
-          onPreviewImport={previewImport}
-          onImportData={importData}
-          onImported={handleImportedData}
-        />
+        <Suspense fallback={<div className="section-loading" role="status">Открываем управление данными…</div>}>
+          <DataManagementDialog
+            allowImport={dataMode === "LOCAL" || canReplaceSharedState}
+            state={state}
+            recovery={recovery}
+            onDismiss={() => setDataDialogOpen(false)}
+            onDismissRecovery={dismissRecovery}
+            onExportData={exportData}
+            onPreviewImport={previewImport}
+            onImportData={importData}
+            onImported={handleImportedData}
+          />
+        </Suspense>
       ) : null}
 
       {notice ? (

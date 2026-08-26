@@ -52,10 +52,10 @@ exit
 После публикации точного тега релиза:
 
 ```bash
-git clone --branch v0.15.0-preprod.1 --single-branch \
+git clone --branch v0.16.0-preprod.1 --single-branch \
   https://github.com/nadirakpayev/INF-Project-Management-System.git \
   /tmp/inf-project-release
-/tmp/inf-project-release/scripts/preprod/deploy.sh v0.15.0-preprod.1
+/tmp/inf-project-release/scripts/preprod/deploy.sh v0.16.0-preprod.1
 sudo /opt/inf-project/current/scripts/preprod/install-service.sh
 ```
 
@@ -73,7 +73,7 @@ Deploy:
 
 Snapshot снимается после остановки writers, поэтому успешный автоматический rollback возвращает данные ровно к состоянию в точке переключения. До dump deploy требует свободное место не меньше удвоенного размера базы плюс 512 MB; пороги можно ужесточить через `RELEASE_SNAPSHOT_SIZE_FACTOR` и `RELEASE_SNAPSHOT_MIN_FREE_MB`. Файлы создаются только в `/opt/inf-project/shared/deploy-transaction.*` с каталогом `0700` и файлами `0600`, не попадают в логи и удаляются после подтверждения release или успешного rollback.
 
-Installer транзакционно создаёт стабильные root-owned команды в `/usr/local/sbin`, устанавливает `inf-project-preprod.service`, проверяет unit через `systemd-analyze verify` и включает его в `multi-user.target`. При ошибке прежний control plane восстанавливается. Unit не собирает и не загружает образы: после reboot он запускает только images точного подтверждённого `current-sha` и завершает старт только после Compose health checks и smoke test.
+Installer транзакционно создаёт стабильные root-owned команды в `/usr/local/sbin`, устанавливает application service и verified-backup timer, проверяет units через `systemd-analyze verify` и включает их. При ошибке прежний control plane и прежнее состояние timer восстанавливаются. Application unit не собирает и не загружает образы: после reboot он запускает только images точного подтверждённого `current-sha` и завершает старт только после Compose health checks и smoke test.
 
 ## Управление сервисом
 
@@ -93,11 +93,11 @@ Deploy и lifecycle-команды используют один lock. Если 
 
 1. Реализация и тесты выполняются в DEV.
 2. Проходит `pnpm audit --prod && pnpm typecheck && pnpm lint && pnpm test && pnpm build`.
-3. Изменения проходят review и фиксируются tag вида `v0.15.0-preprod.1`.
+3. Изменения проходят review и фиксируются tag вида `v0.16.0-preprod.1`.
 4. На VM запускается:
 
 ```bash
-/usr/local/sbin/inf-project-preprod-deploy v0.15.0-preprod.1
+/usr/local/sbin/inf-project-preprod-deploy v0.16.0-preprod.1
 ```
 
 Stable launcher разрешает exact tag/SHA и, если candidate содержит новую совместимую deploy-реализацию, передаёт управление ей до изменения runtime. Поэтому infrastructure scripts могут обновляться следующими тегами, а rollback на старый application release остаётся управляемым. Никогда не разворачивайте «последний commit ветки» без фиксации SHA/tag.
@@ -148,6 +148,37 @@ df -h /
 19. после первого старта 0.15.0 убедиться, что `/api/state` сообщает `schemaVersion: 6`, существующие данные сохранены, финансовые коллекции пусты, а каждый прежний worklog получил только `projectId` своей задачи;
 20. повторно перезапустить 0.15.0 и убедиться, что миграция не повторяется и revision без пользовательской команды не меняется.
 
+## Резервные копии и проверка восстановления
+
+`inf-project-preprod-backup.timer` ежедневно запускается около 02:15 с рандомизированной задержкой до 30 минут. Backup кратко останавливает API, согласованно снимает PostgreSQL custom dump и архив attachments, возвращает API, а затем вне пользовательского downtime:
+
+1. проверяет SHA-256 всех артефактов;
+2. восстанавливает dump в одноразовый PostgreSQL 16 container;
+3. проверяет schema/shared-state integrity;
+4. безопасно распаковывает attachments во временный каталог и сверяет каждый blob с metadata, размером и SHA-256;
+5. только после успеха атомарно публикует каталог backup и применяет retention.
+
+Локальные копии находятся в `/opt/inf-project/shared/backups`, имеют права `0700/0600` и сохраняются 14 дней по умолчанию. Это даёт целевой RPO не более 24 часов. Для production обязательно смонтировать отдельное зашифрованное off-host хранилище и записать его абсолютный путь в `BACKUP_MIRROR_DIR`; локальный диск VM не считается отдельной копией.
+
+```bash
+sudo systemctl status inf-project-preprod-backup.timer --no-pager
+sudo systemctl list-timers inf-project-preprod-backup.timer --all
+sudo systemctl start inf-project-preprod-backup.service
+sudo journalctl -u inf-project-preprod-backup --since today --no-pager
+sudo find /opt/inf-project/shared/backups -mindepth 1 -maxdepth 1 -type d -printf '%TY-%Tm-%Td %TH:%TM %f\n' | sort -r
+```
+
+Успешная строка `Verified backup ... created successfully` означает, что restore drill уже прошёл на disposable database и что attachments полностью сверены. Перед production проверьте также наличие того же backup ID в `BACKUP_MIRROR_DIR` и настройте alert на failed unit или отсутствие успешного запуска более 26 часов.
+
+Полное аварийное восстановление остаётся контролируемой операцией владельца данных: остановить application service, выбрать точный verified backup ID, ещё раз проверить `sha256sum --check --strict checksums.sha256`, восстановить dump через `pg_restore --exit-on-error --single-transaction` и заменить attachments из проверенного архива, затем запустить service и smoke test. Целевой RTO — 60 минут. Не автоматизируйте выбор «последней» копии без явного backup ID: это защищает от восстановления логически повреждённого состояния.
+
+Параметры `/opt/inf-project/shared/.env`:
+
+- `BACKUP_RETENTION_DAYS` — срок хранения успешных копий;
+- `BACKUP_MIN_FREE_MB` — минимальный свободный объём до старта;
+- `BACKUP_MIRROR_DIR` — абсолютный путь отдельного off-host mount;
+- `BACKUP_LOCK_WAIT_SECONDS` — необязательный timeout общего lifecycle lock, по умолчанию 900 секунд.
+
 ## Диагностика
 
 ```bash
@@ -162,7 +193,7 @@ sudo systemctl status inf-project-preprod nginx docker --no-pager
 sudo journalctl -u inf-project-preprod --since today --no-pager
 ```
 
-Это локальные логи контейнеров с ограничением 10 MB × 3 файла, не централизованное логирование. Метаданные идемпотентных запросов ограничены 7 днями и 10 000 строками; полные снимки состояния в них не хранятся.
+Это локальные structured JSON-логи контейнеров с ограничением 10 MB × 3 файла, не централизованное логирование. Метаданные идемпотентных запросов ограничены 7 днями и 10 000 строками; полные снимки состояния в них не хранятся.
 
 ## Откат
 
@@ -186,7 +217,7 @@ docker volume rm inf-project-preprod-postgres
 docker system prune --volumes
 ```
 
-Named volume — это постоянное хранилище, но не backup. Одноразовый snapshot deploy-транзакции защищает только неуспешное переключение release и не меняет политику постоянного резервного копирования/проверки восстановления: пока она остаётся в backlog, данные PREPROD считаются пилотными.
+Named volume — это постоянное хранилище, но не backup. Одноразовый snapshot deploy-транзакции защищает только неуспешное переключение release. Постоянные verified backups создаёт отдельный timer; без зашифрованной off-host копии данные всё ещё считаются пилотными.
 
 ## Сетевая граница
 
